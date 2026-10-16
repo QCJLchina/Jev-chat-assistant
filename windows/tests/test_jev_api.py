@@ -5,7 +5,7 @@ import pytest
 
 from jev_windows import jev_api
 from jev_windows.models import ChatSnapshot, Message
-from tools.jev.questions import build_state
+from jev_windows.questions import build_state
 
 
 def test_judge_calls_direct_typesafe_api_and_maps_other_side(monkeypatch):

@@ -9,6 +9,17 @@ from __future__ import annotations
 import threading
 
 from .i18n import Message, describe, msg, render
+from .input_text import MAX_TEXT_LENGTH
+from .review_limits import MAX_DRAFT_CHARACTERS, MAX_DRAFT_MESSAGES
+
+
+# Single source for every input budget. The bridge publishes these so the UI
+# never keeps a second copy that can drift from what the backend enforces.
+LIMITS = {
+    "text": MAX_TEXT_LENGTH,
+    "draft_messages": MAX_DRAFT_MESSAGES,
+    "draft_characters": MAX_DRAFT_CHARACTERS,
+}
 
 
 class ProgressState:
@@ -34,6 +45,7 @@ class ProgressState:
             "reply_revision": 0,
             "reply_histories": [],
             "ranking_valid": False,
+            "limits": dict(LIMITS),
         }
         self._state["status_message"] = describe(self._state["status"])
         self._state["error_message"] = None

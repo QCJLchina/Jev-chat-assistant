@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { t } from './i18n'
-import { contextInputLimit, unicodeLength } from './contextOptions'
+import { unicodeLength } from './contextOptions'
 import type { AnalysisContext, ContextStats, MessageLimit } from './contextOptions'
 
-const props = defineProps<{ modelValue: AnalysisContext; disabled?: boolean; stats?: ContextStats | null }>()
+const props = defineProps<{ modelValue: AnalysisContext; disabled?: boolean; stats?: ContextStats | null; limit: number }>()
 const emit = defineEmits<{ 'update:modelValue': [value: AnalysisContext] }>()
 const open = ref(false)
 const priorCount = computed(() => unicodeLength(props.modelValue.prior_text))
 const backgroundCount = computed(() => unicodeLength(props.modelValue.background))
+const tooLong = computed(() => priorCount.value > props.limit || backgroundCount.value > props.limit)
 function update(field: 'prior_text' | 'background', event: Event) {
   emit('update:modelValue', { ...props.modelValue, [field]: (event.target as HTMLTextAreaElement).value })
 }
@@ -31,15 +32,15 @@ function setLimit(event: Event) {
     <button class="text-action" :aria-expanded="open" aria-controls="context-supplements" @click="open = !open">{{ t('context.supplement') }}</button>
     <div v-show="open" id="context-supplements">
       <label class="field-label" for="context-prior-text">{{ t('context.priorText') }}</label>
-      <textarea id="context-prior-text" :value="modelValue.prior_text" rows="5" :disabled="disabled" :placeholder="t('context.priorPlaceholder')" :aria-invalid="priorCount > contextInputLimit" aria-describedby="context-prior-count context-safety" @input="update('prior_text', $event)"></textarea>
-      <p id="context-prior-count" class="field-hint">{{ t('context.inputCount', { count: priorCount, limit: contextInputLimit }) }}</p>
+      <textarea id="context-prior-text" :value="modelValue.prior_text" rows="5" :disabled="disabled" :placeholder="t('context.priorPlaceholder')" :aria-invalid="priorCount > limit" aria-describedby="context-prior-count context-safety" @input="update('prior_text', $event)"></textarea>
+      <p id="context-prior-count" class="field-hint">{{ t('context.inputCount', { count: priorCount, limit }) }}</p>
       <label class="field-label" for="context-background">{{ t('context.background') }}</label>
-      <textarea id="context-background" :value="modelValue.background" rows="3" :disabled="disabled" :placeholder="t('context.backgroundPlaceholder')" :aria-invalid="backgroundCount > contextInputLimit" aria-describedby="context-background-count context-safety" @input="update('background', $event)"></textarea>
-      <p id="context-background-count" class="field-hint">{{ t('context.inputCount', { count: backgroundCount, limit: contextInputLimit }) }}</p>
+      <textarea id="context-background" :value="modelValue.background" rows="3" :disabled="disabled" :placeholder="t('context.backgroundPlaceholder')" :aria-invalid="backgroundCount > limit" aria-describedby="context-background-count context-safety" @input="update('background', $event)"></textarea>
+      <p id="context-background-count" class="field-hint">{{ t('context.inputCount', { count: backgroundCount, limit }) }}</p>
       <p id="context-safety" class="field-hint">{{ t('context.safetyNote') }}</p>
       <button class="button button-quiet" :disabled="disabled" @click="emit('update:modelValue', { ...modelValue, prior_text: '', background: '' })">{{ t('context.clear') }}</button>
     </div>
-    <p v-if="priorCount > contextInputLimit || backgroundCount > contextInputLimit" class="text-input-error" role="alert">{{ t('context.tooLong', { limit: contextInputLimit }) }}</p>
+    <p v-if="tooLong" class="text-input-error" role="alert">{{ t('context.tooLong', { limit }) }}</p>
     <div v-if="stats" class="context-stats" role="status">
       <span>{{ t('context.totalMessages', { count: stats.total_messages }) }}</span>
       <span>{{ t('context.usedMessages', { count: stats.used_messages }) }}</span>

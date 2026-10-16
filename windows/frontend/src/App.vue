@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { checked, display, errorMessage, languages, locale, m, t } from './i18n'
-import type { BridgeResult, Language, Locale, Message } from './i18n'
+import type { Language, Message } from './i18n'
 import { version as appVersion } from '../package.json'
 import ContextOptions from './ContextOptions.vue'
 import MessageReview from './MessageReview.vue'
 import type { ReviewMessage } from './MessageReview.vue'
-import { replyIntents, reviewStats, draftWithinCapacity } from './review'
+import { fallbackReplyIntents, fallbackRewriteActions, draftWithinCapacity } from './review'
 import type { ReplyIntent } from './review'
-import { contextInputLimit, defaultContext, unicodeLength } from './contextOptions'
-import type { AnalysisContext, BindingCandidate, ContextStats, SelectionBinding, SelectionMode } from './contextOptions'
+import { fallbackLimits, defaultContext, unicodeLength } from './contextOptions'
+import type { AnalysisContext, ContextStats, SelectionMode } from './contextOptions'
 import ReplyPreferencesFields from './ReplyPreferences.vue'
 import { defaultReplyPreferences } from './replyPreferences'
 import type { ReplyPreferences } from './replyPreferences'
+import { bridge, defaultModules, optionalModules } from './types'
+import type { AnalysisResult, OptionalModule, Profile, RetryStage, UiState } from './types'
+import { useBridgeSync } from './useBridgeSync'
+import { useBusyLock } from './useBusyLock'
+import { useModelProfiles, localUrl } from './useModelProfiles'
+import { useSelectionBinding } from './useSelectionBinding'
+import { useUpdateFlow } from './useUpdateFlow'
 import {
   ArrowLeft, ArrowRight, Bot, Check, CheckCircle2, ChevronDown, ChevronRight,
   CircleHelp, Copy, Cpu, Download, Eye, EyeOff, KeyRound, LoaderCircle,
@@ -20,78 +27,6 @@ import {
   Settings2, ShieldCheck, Sparkles, Trash2, X,
 } from '@lucide/vue'
 
-type ProviderPreset = { id: string; name: string; base_url: string; protocol: string; default_model: string; models: string[]; key_site: string; local: boolean }
-type OptionalModule = 'welcome' | 'model' | 'messages' | 'judgment'
-type ModuleVisibility = Record<OptionalModule, boolean>
-const defaultModules: ModuleVisibility = { welcome: true, model: true, messages: true, judgment: true }
-const optionalModules: { id: OptionalModule; label: string }[] = [
-  { id: 'welcome', label: 'layout.welcome' }, { id: 'model', label: 'model.title' },
-  { id: 'messages', label: 'messages.title' }, { id: 'judgment', label: 'insight.title' },
-]
-type Profile = {
-  id: string; name: string; base_url: string; model: string; max_tokens: number | null
-  key_configured?: boolean; key_required?: boolean; api_key?: string; protocol: string
-}
-type Suggestion = { text: string; probability: number | null; confidence: number | null; recommended: boolean }
-type RetryStage = 'capture' | 'judge' | 'generate' | 'rank' | 'rewrite'
-type AnalysisResult = BridgeResult & { task_id?: string }
-type UiState = {
-  module_visibility?: ModuleVisibility
-  language: Language; resolved_language: Locale; status_message?: Message; error_message?: Message;
-  revision: number; status: string; phase: string; preview: { side: string; text: string }[]
-  analysis: Record<string, any> | null; suggestions: Suggestion[]; error: string
-  selection_mode?: SelectionMode; selection_binding?: SelectionBinding; selection_revision?: number
-  context_stats?: ContextStats | null
-  version: string; chat_rect: Record<string, number> | null; jev_key_configured: boolean
-  relationship: string; allowed_titles: string[]; profiles: Profile[]; active_model_id: string
-  provider_presets?: ProviderPreset[]; update_info?: UpdateInfo | null
-  reply_preferences: ReplyPreferences; task_id: string | null; input_source: 'desktop' | 'text' | null
-  failed_stage: RetryStage | null; retryable_stages: RetryStage[]
-  review_id?: string | null; review_messages?: ReviewMessage[]; task_intent?: ReplyIntent
-  reply_revision?: number; reply_histories?: number[]; ranking_valid?: boolean
-}
-type UpdateInfo = {
-  update_available: boolean; latest_version: string; current_version: string;
-  download_url: string; size: number; sha256?: string; installable?: boolean; blocked_reason?: string | null
-}
-type SelectionState = {
-  selection_mode: SelectionMode; selection_binding: SelectionBinding
-  selection_revision: number; chat_rect: UiState['chat_rect']
-}
-type Progress = { revision: number } & Partial<Pick<UiState, 'status' | 'phase' | 'preview' | 'analysis' | 'suggestions' | 'error' | 'status_message' | 'error_message' | 'update_info' | 'task_id' | 'input_source' | 'failed_stage' | 'retryable_stages' | 'context_stats' | 'selection_mode' | 'selection_binding' | 'selection_revision' | 'chat_rect' | 'review_id' | 'review_messages' | 'task_intent' | 'reply_revision' | 'reply_histories' | 'ranking_valid'>>
-type Bridge = {
-  set_module_visibility(changes: Partial<ModuleVisibility>): Promise<BridgeResult & { module_visibility: ModuleVisibility }>
-  set_language(language: Language): Promise<BridgeResult & { language: Language; resolved_language: Locale }>
-  get_state(): Promise<UiState>
-  get_progress(knownRevision: number): Promise<Progress>
-  fetch_models(payload: string): Promise<BridgeResult & { models: string[] }>
-  test_model(payload: string): Promise<BridgeResult & { message: string; message_message?: Message }>
-  save_settings(payload: string): Promise<UiState & BridgeResult>
-  start_calibration(mode?: SelectionMode): Promise<BridgeResult>
-  get_selection_state?(): Promise<SelectionState>
-  set_selection_mode?(mode: SelectionMode): Promise<BridgeResult>
-  get_binding_candidates?(): Promise<BridgeResult & { candidates: BindingCandidate[] }>
-  confirm_binding?(id: string): Promise<BridgeResult>
-  analyze(preferences?: Partial<ReplyPreferences>, context?: AnalysisContext, intent?: ReplyIntent): Promise<AnalysisResult>
-  analyze_text(payload: { text: string; preferences: ReplyPreferences; context: AnalysisContext; intent?: ReplyIntent }): Promise<AnalysisResult>
-  submit_review(payload: { review_id: string; messages: ReviewMessage[]; preferences: ReplyPreferences; context: AnalysisContext; intent: ReplyIntent }): Promise<AnalysisResult>
-  discard_review(reviewId: string): Promise<BridgeResult>
-  rewrite_reply(taskId: string, index: number, action: string, revision: number): Promise<AnalysisResult>
-  undo_reply(taskId: string, index: number, revision: number): Promise<BridgeResult>
-  rank_replies(taskId: string, revision: number): Promise<AnalysisResult>
-  cancel_analysis(taskId: string): Promise<BridgeResult>
-  retry_analysis(taskId: string, stage: RetryStage): Promise<AnalysisResult>
-  set_on_top(value: boolean): Promise<{ ok: boolean }>
-  set_active_model(profileId: string): Promise<BridgeResult>
-  copy_text(value: string): Promise<BridgeResult>
-  check_for_updates(): Promise<BridgeResult & UpdateInfo>
-  download_update(): Promise<BridgeResult>
-  cancel_update(): Promise<BridgeResult>
-  apply_update(): Promise<BridgeResult>
-}
-declare global { interface Window { pywebview?: { api: Bridge } } }
-
-const bridge = () => window.pywebview?.api
 const initial: UiState = {
   language: 'system', resolved_language: 'zh-CN', status_message: m('status.initial'),
   revision: 0, status: '', phase: 'idle', preview: [], analysis: null,
@@ -102,176 +37,27 @@ const initial: UiState = {
   failed_stage: null, retryable_stages: [],
 }
 const state = reactive<UiState>({ ...initial })
-const moduleVisibility = computed(() => ({ ...defaultModules, ...state.module_visibility }))
-const visibilityBusy = ref(false)
-async function setModuleVisibility(changes: Partial<ModuleVisibility>) {
-  if (visibilityBusy.value || busy.value || !bridge()) return
-  visibilityBusy.value = true
-  try {
-    const result = checked(await bridge()!.set_module_visibility(changes))
-    state.module_visibility = result.module_visibility
-  } catch (error) { notify(errorMessage(error), true) }
-  finally { visibilityBusy.value = false }
-}
-async function changeModuleVisibility(id: OptionalModule, event: Event) {
-  const checkbox = event.target as HTMLInputElement
-  await setModuleVisibility({ [id]: checkbox.checked })
-  checkbox.checked = moduleVisibility.value[id]
-}
+
 const page = ref<'home' | 'settings'>('home')
 const showModel = ref(false)
 const pendingDelete = ref<Profile | null>(null)
-const languageBusy = ref(false)
-const editingId = ref('')
-const busy = ref(false)
 const inputSource = ref<'desktop' | 'text'>('desktop')
 const replyIntent = ref<ReplyIntent>('general')
 const reviewMessages = ref<ReviewMessage[]>([])
 const reviewOriginal = ref<ReviewMessage[]>([])
-const reviewDirty = computed(() => JSON.stringify(reviewMessages.value) !== JSON.stringify(reviewOriginal.value))
-const draftStats = computed(() => state.review_id ? reviewStats(reviewMessages.value, context.value) : null)
-const draftCapacityOk = computed(() => draftWithinCapacity(reviewMessages.value))
-const canSubmitReview = computed(() => !!state.review_id && !operationsLocked.value && !contextTooLong.value
-  && draftCapacityOk.value && reviewMessages.value.some(m => m.text.trim()) && (draftStats.value?.characters ?? 0) <= textLimit)
-watch(() => state.review_id, () => {
-  reviewOriginal.value = (state.review_messages ?? []).map(m => ({ ...m }))
-  reviewMessages.value = reviewOriginal.value.map(m => ({ ...m }))
-})
 const textInput = ref('')
 const context = ref<AnalysisContext>({ ...defaultContext })
-const contextTooLong = computed(() => unicodeLength(context.value.prior_text) > contextInputLimit || unicodeLength(context.value.background) > contextInputLimit)
-const bindingBusy = ref(false)
-const showBinding = ref(false)
-const bindingCandidates = ref<BindingCandidate[]>([])
-const selectedBindingId = ref('')
-let selectionRevision: number | undefined
-const selectionMode = computed<SelectionMode>(() => state.selection_mode ?? (state.chat_rect ? 'screen' : 'window'))
-const bindingStatus = computed(() => state.selection_binding?.status ?? 'none')
-const fixedRectValid = computed(() => !!state.chat_rect)
-const desktopReady = computed(() => selectionMode.value === 'window' ? bindingStatus.value === 'bound' : fixedRectValid.value)
-const bindingStatusText = computed(() => selectionMode.value === 'screen'
-  ? t(fixedRectValid.value ? 'capture.ready' : 'binding.fixedRequired')
-  : bindingStatus.value === 'bound'
-    ? t('binding.bound', { name: state.selection_binding?.display_name ?? '' })
-    : t(`binding.${bindingStatus.value === 'needs_confirmation' ? 'needsConfirmation' : bindingStatus.value}`))
-const textLimit = 20_000
-const textCount = computed(() => Array.from(textInput.value).length)
-const textTooLong = computed(() => textCount.value > textLimit)
-const analysisBusy = ref(false)
-const cancelBusy = ref(false)
-const calibrationBusy = ref(false)
-const activeModelBusy = ref(false)
+const topmost = ref(true)
+const toast = ref<Message | string>('')
+const toastError = ref(false)
+const jevKey = ref('')
+const jevKeyVisible = ref(false)
+const clearJevKey = ref(false)
 const temporaryEnabled = ref(false)
 const temporaryOpen = ref(false)
 // Session-only overrides survive navigation and subsequent runs, without saving settings.
 const temporaryOverrides = ref<Partial<ReplyPreferences>>({})
-const effectivePreferences = computed<ReplyPreferences>(() => ({ ...state.reply_preferences, ...temporaryOverrides.value }))
-const analysisRunning = computed(() => ['capturing', 'recognizing', 'judging', 'generating', 'ranking', 'rewriting'].includes(state.phase))
-const operationsLocked = computed(() => bindingBusy.value || showBinding.value || analysisRunning.value || state.phase === 'calibrating' || analysisBusy.value || calibrationBusy.value || cancelBusy.value || activeModelBusy.value || busy.value || languageBusy.value || updateBusy.value || updateChecking.value || updateRunning.value || updateReady.value)
-const canAnalyze = computed(() => !operationsLocked.value && !contextTooLong.value && (inputSource.value === 'text'
-  ? !!textInput.value.trim() && !textTooLong.value : desktopReady.value))
-const stageLabels = computed<Record<RetryStage, string>>(() => ({
-  capture: t('feature.stageCapture'), judge: t('feature.stageJudge'),
-  generate: t('feature.stageGenerate'), rank: t('feature.stageRank'),
-  rewrite: t('review.stageRewrite'),
-}))
-const retryStages = computed(() => (['capture', 'judge', 'generate', 'rank', 'rewrite'] as RetryStage[])
-  .filter(stage => state.retryable_stages.includes(stage) && (stage !== 'capture' || (state.input_source === 'desktop' && desktopReady.value))))
-const topmost = ref(true)
-const toast = ref<Message | string>('')
-const toastError = ref(false)
 let toastTimer: number | undefined
-let pollTimer: number | undefined
-let selectionPollTimer: number | undefined
-let selectionPolling = false
-// Which operation is driving the progress poll. Analysis runs on the home page
-// and updates run on the settings page, so the poller cannot be page-scoped.
-let trackingState: 'analysis' | 'update' | null = null
-let progressRevision = -1
-let polling = false
-let progressFlight: Promise<void> | null = null
-
-const draft = reactive<Profile>({ id: '', name: '', base_url: '', model: '', max_tokens: 400, key_configured: false, api_key: '', protocol: 'openai-chat' })
-const draftPreset = ref('custom')
-const selectedPreset = computed(() => state.provider_presets?.find(p => p.id === draftPreset.value))
-const draftKeyVisible = ref(false)
-const modelOptions = ref<string[]>([])
-const modelStatus = ref<Message | string>(m('model.listHint'))
-const modelBusy = ref(false)
-const testing = ref(false)
-const showModelList = ref(false)
-const modelListIndex = ref(-1)
-const modelNameInput = ref<HTMLInputElement | null>(null)
-let requestNo = 0
-let addressTimer: number | undefined
-let keyTimer: number | undefined
-const jevKey = ref('')
-const jevKeyVisible = ref(false)
-const clearJevKey = ref(false)
-
-const updateInfo = ref<UpdateInfo | null>(null)
-const updateChecking = ref(false)
-const updateBusy = ref(false)
-const updateProgress = ref(-1)
-
-const updatePhase = computed(() => state.phase)
-const updateReady = computed(() => updatePhase.value === 'updateReady')
-const updateRunning = computed(() => updatePhase.value === 'updating')
-const updatePercent = computed(() => (updateRunning.value && updateProgress.value >= 0 ? updateProgress.value : null))
-const updateStatusText = computed(() => display(state.status_message ?? state.status))
-
-async function checkForUpdates(manual = true) {
-  if (operationsLocked.value || !bridge()) return
-  updateChecking.value = true
-  try {
-    const result = await bridge()!.check_for_updates()
-    updateInfo.value = result
-    if (manual) notify(result.update_available ? m('update.available', { version: result.latest_version }) : m('update.latest'))
-  } catch (error) {
-    if (manual) notify(errorMessage(error), true)
-  } finally { updateChecking.value = false }
-}
-async function startUpdateDownload() {
-  if (operationsLocked.value || updateInfo.value?.installable !== true) return
-  updateBusy.value = true
-  updateProgress.value = 0
-  trackingState = 'update'
-  try {
-    await bridge()!.download_update()
-  } catch (error) {
-    trackingState = null
-    notify(errorMessage(error), true)
-  } finally { updateBusy.value = false }
-}
-async function cancelUpdateDownload() {
-  try { await bridge()!.cancel_update() } catch { /* state will settle */ }
-}
-async function applyUpdateNow() {
-  if (updateBusy.value || analysisRunning.value || analysisBusy.value || busy.value || languageBusy.value || calibrationBusy.value || activeModelBusy.value || updateChecking.value) return
-  updateBusy.value = true
-  try { await bridge()!.apply_update() } catch (error) { notify(errorMessage(error), true) }
-  finally { updateBusy.value = false }
-}
-
-const activeProfile = computed(() => state.profiles.find(p => p.id === state.active_model_id))
-const statusTone = computed(() => state.phase === 'error' ? 'danger' : state.phase === 'idle' ? 'neutral' : 'working')
-const endpointSuffixes: Record<string, string> = { 'openai-chat': '/chat/completions', 'openai-responses': '/responses', anthropic: '/messages' }
-const endpointPlaceholder = computed(() => draft.protocol === 'anthropic'
-  ? 'https://api.anthropic.com/v1'
-  : draft.protocol === 'openai-responses'
-    ? 'https://api.openai.com/v1'
-    : 'https://api.example.com/v1')
-
-function normalizeEndpointUrl(url: string, protocol: string) {
-  const suffix = endpointSuffixes[protocol]
-  if (!suffix) return url
-  let value = url.trim().replace(/\/+$/, '')
-  for (const known of Object.values(endpointSuffixes)) {
-    if (value.toLowerCase().endsWith(known)) { value = value.slice(0, -known.length); break }
-  }
-  if (/\/v\d+$/i.test(value)) value += suffix
-  return value
-}
 
 function notify(message: Message | string, isError = false) {
   toast.value = message
@@ -279,28 +65,80 @@ function notify(message: Message | string, isError = false) {
   window.clearTimeout(toastTimer)
   toastTimer = window.setTimeout(() => { toast.value = '' }, 3000)
 }
-function readableError(error: unknown) { return errorMessage(error) }
-function applySelection(next: Partial<UiState>, full = false) {
-  if (next.selection_revision !== undefined && selectionRevision !== undefined && next.selection_revision < selectionRevision) return
-  // Seed the initial revision without clearing session input. Ignore stale polls.
-  if (next.selection_revision !== undefined) {
-    if (selectionRevision !== undefined && next.selection_revision > selectionRevision) {
-      clearContextSupplements()
-      clearAnalysisState()
-    }
-    selectionRevision = Math.max(selectionRevision ?? next.selection_revision, next.selection_revision)
-    state.selection_revision = selectionRevision
-  }
-  if (full || next.selection_mode !== undefined) state.selection_mode = next.selection_mode ?? (next.chat_rect ? 'screen' : 'window')
-  if (full || next.selection_binding !== undefined) state.selection_binding = next.selection_binding ?? { status: 'none' }
-  if (full || 'chat_rect' in next) state.chat_rect = next.chat_rect ?? null
-}
+
+// --- derived state ---------------------------------------------------------
+
+const replyIntentOptions = computed(() => state.reply_intents ?? fallbackReplyIntents)
+const rewriteActionOptions = computed(() => state.rewrite_actions ?? fallbackRewriteActions)
+const moduleVisibility = computed(() => ({ ...defaultModules, ...state.module_visibility }))
+const analysisRunning = computed(() => ['capturing', 'recognizing', 'judging', 'generating', 'ranking', 'rewriting'].includes(state.phase))
+const effectivePreferences = computed<ReplyPreferences>(() => ({ ...state.reply_preferences, ...temporaryOverrides.value }))
+const reviewDirty = computed(() => JSON.stringify(reviewMessages.value) !== JSON.stringify(reviewOriginal.value))
+// The bridge publishes the authoritative budgets; the local constants only
+// cover a bridge-less preview and must never be treated as the real limit.
+const textLimit = computed(() => state.limits?.text ?? fallbackLimits.text)
+const draftCapacityOk = computed(() => draftWithinCapacity(reviewMessages.value,
+  state.limits?.draft_messages ?? fallbackLimits.draft_messages,
+  state.limits?.draft_characters ?? fallbackLimits.draft_characters))
+const textCount = computed(() => Array.from(textInput.value).length)
+const textTooLong = computed(() => textCount.value > textLimit.value)
+const contextTooLong = computed(() => unicodeLength(context.value.prior_text) > textLimit.value
+  || unicodeLength(context.value.background) > textLimit.value)
+const stageLabels = computed<Record<RetryStage, string>>(() => ({
+  capture: t('feature.stageCapture'), judge: t('feature.stageJudge'),
+  generate: t('feature.stageGenerate'), rank: t('feature.stageRank'),
+  rewrite: t('review.stageRewrite'),
+}))
+
+// --- busy lock -------------------------------------------------------------
+
+const updates = useUpdateFlow(state, () => operationsLocked.value)
+const { locked: operationsLocked, hold, withLock, reasons: lockReasons } = useBusyLock(() => [
+  ...(showBinding.value ? ['binding-dialog'] : []),
+  ...(analysisRunning.value ? ['analysis-running'] : []),
+  ...(state.phase === 'calibrating' ? ['calibrating'] : []),
+  ...(updates.updateRunning.value ? ['update-running'] : []),
+  ...(updates.updateReady.value ? ['update-ready'] : []),
+  ...(updates.updateBusy.value ? ['update-request'] : []),
+  ...(updates.updateChecking.value ? ['update-check'] : []),
+  ...(languageBusy.value ? ['language'] : []),
+])
+// Template-facing busy flags. Each one answers "is this specific operation in
+// flight?", derived from the named lock reasons rather than a boolean of its own.
+const analysisBusy = computed(() => lockReasons.value.has('analysis-request'))
+const cancelBusy = computed(() => lockReasons.value.has('cancel'))
+const calibrationBusy = computed(() => lockReasons.value.has('calibration'))
+const activeModelBusy = computed(() => lockReasons.value.has('active-model'))
+const bindingBusy = computed(() => lockReasons.value.has('binding'))
+const busy = computed(() => lockReasons.value.has('settings'))
+const languageBusy = ref(false)
+const visibilityBusy = ref(false)
+
+// --- progress synchronisation ---------------------------------------------
+
+// Statistics come from the backend, which owns the prefix parser and the
+// character budget. A stale answer is kept while the newer one is in flight,
+// and any edit after the last answer blocks submission until it refreshes.
+const draftStats = ref<ContextStats | null>(null)
+const draftStatsSignature = ref('')
+const draftStatsCurrent = computed(() => draftStatsSignature.value === draftSignature.value)
+const draftStatsWithinLimit = computed(() => (draftStats.value?.characters ?? 0) <= textLimit.value)
+const draftSignature = computed(() => JSON.stringify([
+  reviewMessages.value.map(m => [m.side, m.text]), context.value.prior_text,
+  context.value.background, context.value.message_limit,
+]))
+let draftStatsTimer: number | undefined
+let draftStatsToken = 0
+
 function clearContextSupplements() {
   context.value = { ...context.value, prior_text: '', background: '' }
 }
 function clearAnalysisState() {
   state.review_id = null
   state.review_messages = []
+  draftStatsToken++
+  draftStats.value = null
+  draftStatsSignature.value = ''
   state.reply_histories = []
   state.reply_revision = 0
   state.ranking_valid = false
@@ -317,446 +155,91 @@ function clearAnalysisState() {
   state.status = ''
   state.status_message = undefined
 }
-function applyState(next: UiState) {
-  progressRevision = next.revision
-  const { selection_mode, selection_binding, selection_revision, chat_rect, ...rest } = next
-  applySelection({ selection_mode, selection_binding, selection_revision, chat_rect }, true)
-  // Selection invalidation comes first; this snapshot may already contain a new task.
-  Object.assign(state, rest)
-  state.context_stats = next.context_stats ?? null
-  state.reply_preferences = { ...defaultReplyPreferences, ...next.reply_preferences }
-  state.retryable_stages = next.retryable_stages ?? []
-  state.task_id = next.task_id ?? null
-  state.input_source = next.input_source ?? null
-  if (next.review_id && next.input_source) inputSource.value = next.input_source
-  state.failed_stage = next.failed_stage ?? null
-  if (analysisRunning.value) trackingState = 'analysis'
-  state.status_message = next.status_message
-  state.error_message = next.error_message
-  if (next.update_info) updateInfo.value = next.update_info
-  locale.value = next.resolved_language ?? 'zh-CN'
-  if (trackingState && (next.phase === 'idle' || next.phase === 'error' || next.phase === 'updateReady')) {
-    trackingState = null
-  }
-}
-async function loadState() {
-  try {
-    if (bridge()) applyState(await bridge()!.get_state())
-  } catch (error) { notify(errorMessage(error), true) }
-}
-async function pollProgress() {
-  if (!trackingState || polling || !bridge()) return
-  await readProgress(false)
-}
-async function readProgress(force: boolean) {
-  // Forced refreshes and timer polls share one flight, including slow bridges.
-  if (!force && progressFlight) { await progressFlight; return }
-  while (progressFlight) await progressFlight
-  polling = true
-  progressFlight = (async () => {
+
+const sync = useBridgeSync(state, {
+  apply: (next, full) => sync.applySelection(next, full),
+  clearSessionInput: () => { clearContextSupplements(); clearAnalysisState() },
+  isBusy: () => operationsLocked.value,
+  isHomePage: () => page.value === 'home',
+  isDesktopInput: () => inputSource.value === 'desktop',
+  onUpdateInfo: (info) => updates.onUpdateInfo(info),
+})
+updates.bindNotifier(notify)
+updates.bindTracking(computed({
+  get: () => sync.isTracking.value ? 'analysis' as const : 'update' as const,
+  set: (value) => sync.setTracking(value),
+}) as unknown as { value: 'analysis' | 'update' | null })
+
+watch(() => state.phase, (phase) => {
+  if (analysisRunning.value && !sync.isTracking.value) sync.setTracking('analysis')
+  if (['idle', 'error'].includes(phase)) sync.setTracking(null)
+})
+
+async function refreshDraftStats(immediate = false) {
+  window.clearTimeout(draftStatsTimer)
+  const request = async () => {
+    const api = bridge()
+    const reviewId = state.review_id
+    if (!reviewId || !api) return
+    const signature = draftSignature.value
+    const token = ++draftStatsToken
     try {
-      const wasCalibrating = state.phase === 'calibrating'
-      applyProgress(await bridge()!.get_progress(force ? -1 : progressRevision))
-      if (wasCalibrating && state.phase === 'idle') await refreshCalibrationRectangle()
-    } catch { /* Retry after the window reappears from capture. */ }
-    finally { polling = false; progressFlight = null }
-  })()
-  await progressFlight
-}
-
-function applyProgress(result: Progress) {
-  // An earlier in-flight poll may complete after a fresh task snapshot.
-  if (result.revision < progressRevision) return
-  if (result.selection_revision !== undefined && selectionRevision !== undefined && result.selection_revision < selectionRevision) return
-  progressRevision = result.revision
-  state.revision = result.revision
-  const { revision, ...changes } = result
-  const { selection_mode, selection_binding, selection_revision, chat_rect, ...rest } = changes
-  applySelection(changes)
-  Object.assign(state, rest)
-  if ('status' in changes) state.status_message = changes.status_message
-  if ('error' in changes) state.error_message = changes.error_message
-  if (changes.update_info) updateInfo.value = changes.update_info
-  if (typeof changes.status === 'string') {
-    const match = /(\d{1,3})%/.exec(changes.status)
-    if (match) updateProgress.value = Number(match[1])
-    else if (state.phase !== 'updating') updateProgress.value = -1
-  }
-  if (state.phase === 'idle' || state.phase === 'error') { trackingState = null; updateProgress.value = -1 }
-  if (state.phase === 'updateReady') { trackingState = null; updateProgress.value = 100 }
-}
-async function refreshAnalysisProgress() {
-  // Full progress only: do not overwrite unsaved settings/model edits.
-  await readProgress(true)
-}
-async function refreshCalibrationRectangle() {
-  const api = bridge()!
-  const next = typeof api.get_selection_state === 'function'
-    ? await api.get_selection_state() : await api.get_state()
-  applySelection(next, true)
-}
-async function pollSelection() {
-  const api = bridge()
-  if (selectionPolling || page.value !== 'home' || inputSource.value !== 'desktop'
-    || operationsLocked.value || trackingState || polling || !['idle', 'error'].includes(state.phase)
-    || typeof api?.get_selection_state !== 'function') return
-  selectionPolling = true
-  try {
-    const next = await api.get_selection_state()
-    // Keep recoverable errors fresh; discard a poll if another operation began.
-    if (!operationsLocked.value && !trackingState && ['idle', 'error'].includes(state.phase)) applySelection(next, true)
-  } catch { /* A transient descriptor failure must not erase a confirmed selection. */ }
-  finally { selectionPolling = false }
-}
-function resetDraft() {
-  Object.assign(draft, { id: '', name: '', base_url: '', model: '', max_tokens: 400, key_configured: false, api_key: '', protocol: 'openai-chat' })
-  draftKeyVisible.value = false
-  closeModelList()
-  modelOptions.value = []
-  modelStatus.value = m('model.listHint')
-}
-function closeModelList() { showModelList.value = false; modelListIndex.value = -1 }
-function filteredModelOptions() {
-  const query = draft.model.trim().toLowerCase()
-  if (!query) return modelOptions.value
-  return modelOptions.value.filter(model => model.toLowerCase().includes(query))
-}
-function chooseModel(model: string) {
-  draft.model = model
-  closeModelList()
-  modelNameInput.value?.focus()
-}
-function onModelNameKeydown(event: KeyboardEvent) {
-  const options = filteredModelOptions()
-  if (!showModelList.value || !options.length) return
-  if (event.key === 'ArrowDown') { event.preventDefault(); modelListIndex.value = (modelListIndex.value + 1) % options.length }
-  else if (event.key === 'ArrowUp') { event.preventDefault(); modelListIndex.value = modelListIndex.value <= 0 ? options.length - 1 : modelListIndex.value - 1 }
-  else if (event.key === 'Enter' && modelListIndex.value >= 0) { event.preventDefault(); chooseModel(options[modelListIndex.value]) }
-  else if (event.key === 'Escape') { event.preventDefault(); closeModelList() }
-}
-function addModel() {
-  editingId.value = ''
-  resetDraft()
-  chooseProvider(state.provider_presets?.[0]?.id || 'custom')
-  showModel.value = true
-}
-function editModel(item: Profile) {
-  editingId.value = item.id
-  Object.assign(draft, { ...item, api_key: '' })
-  draftPreset.value = matchPreset()?.id || 'custom'
-  modelOptions.value = [...(selectedPreset.value?.models || [])]
-  modelStatus.value = item.key_configured ? m('key.savedHint') : m('model.listHintEdit')
-  showModel.value = true
-}
-function presetUrl(url: string) { return url.trim().replace(/\/+$/, '').replace(/\/(chat\/completions|responses|messages|models)$/, '') }
-function localUrl(url: string) {
-  try { return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(new URL(url).hostname) } catch { return false }
-}
-function matchPreset() { return state.provider_presets?.find(p => p.protocol === draft.protocol && presetUrl(p.base_url) === presetUrl(draft.base_url)) }
-function canAutoFetch() { return canFetchModels() && (!!draft.api_key?.trim() || !!(editingId.value && draft.key_configured) || localUrl(draft.base_url)) }
-function chooseProvider(value: string) {
-  requestNo++
-  window.clearTimeout(addressTimer)
-  window.clearTimeout(keyTimer)
-  modelBusy.value = false
-  closeModelList()
-  draftPreset.value = value
-  const preset = selectedPreset.value
-  if (!preset) return
-  draft.api_key = ''
-  draft.key_configured = false
-  Object.assign(draft, { protocol: preset.protocol, name: preset.name, base_url: preset.base_url, model: preset.default_model })
-  modelOptions.value = [...preset.models]
-  modelStatus.value = m('model.presetModels')
-}
-function canFetchModels() { return /^https?:\/\//i.test(draft.base_url.trim()) }
-async function refreshModels() {
-  if (!canFetchModels()) { modelStatus.value = m('model.listHint'); return }
-  const url = draft.base_url.trim()
-  const token = ++requestNo
-  modelBusy.value = true
-  modelStatus.value = m('model.loading')
-  try {
-    if (!bridge()) throw m('bridge.unavailable')
-    const result = checked(await bridge()!.fetch_models(JSON.stringify({ profile_id: editingId.value, base_url: url, api_key: draft.api_key?.trim() || '', protocol: draft.protocol })))
-    if (token !== requestNo || url !== draft.base_url.trim()) return
-    modelOptions.value = result.models
-    modelStatus.value = m('model.found', { count: result.models.length })
-  } catch (error) {
-    if (token !== requestNo || url !== draft.base_url.trim()) return
-    modelOptions.value = [...(selectedPreset.value?.models || [])]
-    modelStatus.value = m('model.manual', { detail: readableError(error) })
-  } finally {
-    if (token === requestNo) modelBusy.value = false
-  }
-}
-watch(() => draft.base_url, (value, old) => {
-  const normalized = normalizeEndpointUrl(value, draft.protocol)
-  if (normalized !== value.trim()) { draft.base_url = normalized; return }
-  if (old && presetUrl(value) !== presetUrl(old)) {
-    draftPreset.value = matchPreset()?.id || 'custom'
-    draft.api_key = ''
-    modelOptions.value = [...(selectedPreset.value?.models || [])]
-    closeModelList()
-    modelStatus.value = selectedPreset.value ? m('model.presetModels') : m('model.urlChanged')
-    requestNo++
-    modelBusy.value = false
-  }
-  window.clearTimeout(addressTimer)
-  if (showModel.value && canAutoFetch()) addressTimer = window.setTimeout(() => refreshModels(), 700)
-})
-watch(() => draft.api_key, value => {
-  window.clearTimeout(keyTimer)
-  if (value?.trim() && /^https?:\/\//i.test(draft.base_url.trim())) keyTimer = window.setTimeout(() => refreshModels(), 700)
-})
-watch(() => draft.protocol, () => {
-  requestNo++
-  modelOptions.value = [...(selectedPreset.value?.models || [])]
-  closeModelList()
-  const normalized = normalizeEndpointUrl(draft.base_url, draft.protocol)
-  if (normalized !== draft.base_url.trim()) draft.base_url = normalized
-  window.clearTimeout(addressTimer)
-  if (showModel.value && canAutoFetch()) addressTimer = window.setTimeout(() => refreshModels(), 700)
-})
-async function testConnection() {
-  if (!draft.model.trim()) { notify(m('model.nameRequired'), true); return }
-  testing.value = true
-  try {
-    const result = checked(await bridge()!.test_model(JSON.stringify({ profile_id: editingId.value, base_url: draft.base_url.trim(), model: draft.model.trim(), api_key: draft.api_key?.trim() || '', protocol: draft.protocol })))
-    notify(m('model.connected', { detail: result.message_message ?? result.message ?? m('model.responded') }))
-  } catch (error) { notify(readableError(error), true) }
-  finally { testing.value = false }
-}
-function saveModel() {
-  if (!draft.name.trim() || !draft.base_url.trim() || !draft.model.trim()) { notify(m('model.required'), true); return }
-  const id = editingId.value || crypto.randomUUID()
-  const next: Profile = { ...draft, id, name: draft.name.trim(), base_url: draft.base_url.trim(), model: draft.model.trim(), max_tokens: Number(draft.max_tokens) || null }
-  delete next.key_configured
-  const index = state.profiles.findIndex(item => item.id === id)
-  if (index >= 0) state.profiles.splice(index, 1, next)
-  else state.profiles.push(next)
-  if (!state.active_model_id) state.active_model_id = id
-  showModel.value = false
-  notify(m('model.staged'))
-}
-function removeModel(item: Profile) {
-  pendingDelete.value = item
-}
-function confirmDelete() {
-  const item = pendingDelete.value
-  if (!item) return
-  pendingDelete.value = null
-  state.profiles = state.profiles.filter(profile => profile.id !== item.id)
-  if (state.active_model_id === item.id) state.active_model_id = state.profiles[0]?.id || ''
-}
-async function saveSettings() {
-  if (operationsLocked.value) return
-  busy.value = true
-  try {
-    const next = checked(await bridge()!.save_settings(JSON.stringify({
-      jev_api_key: jevKey.value, clear_jev_key: clearJevKey.value,
-      relationship: state.relationship,
-      allowed_titles: state.allowed_titles,
-      active_model_id: state.active_model_id,
-      profiles: state.profiles,
-      reply_preferences: { ...state.reply_preferences },
-    })))
-    applyState(next)
-    jevKey.value = ''
-    clearJevKey.value = false
-    page.value = 'home'
-    notify(m('settings.saved'))
-  } catch (error) { notify(readableError(error), true) }
-  finally { busy.value = false }
-}
-async function changeSelectionMode(event: Event) {
-  const select = event.target as HTMLSelectElement
-  if (operationsLocked.value || typeof bridge()?.set_selection_mode !== 'function') { select.value = selectionMode.value; return }
-  if (!await discardReview()) { select.value = selectionMode.value; return }
-  bindingBusy.value = true
-  try {
-    checked(await bridge()!.set_selection_mode!(select.value as SelectionMode))
-    await refreshCalibrationRectangle()
-  } catch (error) { notify(errorMessage(error), true) }
-  finally { bindingBusy.value = false; select.value = selectionMode.value }
-}
-async function refreshBindingCandidates() {
-  if (bindingBusy.value || typeof bridge()?.get_binding_candidates !== 'function') return
-  bindingBusy.value = true
-  selectedBindingId.value = ''
-  bindingCandidates.value = []
-  try {
-    bindingCandidates.value = checked(await bridge()!.get_binding_candidates!()).candidates
-  } catch (error) { notify(errorMessage(error), true) }
-  finally { bindingBusy.value = false }
-}
-async function chooseBinding() {
-  if (operationsLocked.value || typeof bridge()?.get_binding_candidates !== 'function') return
-  if (!await discardReview()) return
-  showBinding.value = true
-  await refreshBindingCandidates()
-}
-async function confirmBinding() {
-  if (bindingBusy.value || typeof bridge()?.confirm_binding !== 'function' || !bindingCandidates.value.some(item => item.id === selectedBindingId.value)) return
-  bindingBusy.value = true
-  try {
-    checked(await bridge()!.confirm_binding!(selectedBindingId.value))
-    await refreshCalibrationRectangle()
-    showBinding.value = false
-  } catch (error) { notify(errorMessage(error), true) }
-  finally { bindingBusy.value = false }
-}
-async function calibrate() {
-  if (operationsLocked.value) return
-  if (!await discardReview()) return
-  calibrationBusy.value = true
-  const previousPhase = state.phase
-  state.phase = 'calibrating'
-  try {
-    checked(await bridge()!.start_calibration(selectionMode.value))
-    trackingState = 'analysis'
-    notify(m('capture.drag'))
-    await refreshAnalysisProgress()
-    if (state.phase === 'idle') await refreshCalibrationRectangle()
-  } catch (error) { state.phase = previousPhase; notify(errorMessage(error), true) }
-  finally { calibrationBusy.value = false }
-}
-async function analyze() {
-  if (!canAnalyze.value) return
-  if (reviewDirty.value && !window.confirm(t('review.replaceConfirm'))) return
-  await runAnalysis(() => inputSource.value === 'text'
-    ? bridge()!.analyze_text({ text: textInput.value, preferences: { ...(temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences) }, context: { ...context.value }, intent: replyIntent.value })
-    : bridge()!.analyze({ ...(temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences) }, { ...context.value }, replyIntent.value),
-  inputSource.value === 'desktop' ? 'capturing' : 'judging', true)
-}
-async function discardReview() {
-  if (!state.review_id) return true
-  if (reviewDirty.value && !window.confirm(t('review.replaceConfirm'))) return false
-  try {
-    checked(await bridge()!.discard_review(state.review_id))
-    await refreshAnalysisProgress()
-    return true
-  } catch (error) { notify(errorMessage(error), true); return false }
-}
-async function switchInput(source: 'desktop' | 'text') {
-  if (source === inputSource.value || operationsLocked.value || !await discardReview()) return
-  inputSource.value = source
-}
-async function navigateSettings() {
-  if (!await discardReview()) return
-  page.value = 'settings'
-}
-async function submitReview() {
-  if (!canSubmitReview.value || !state.review_id) return
-  const payload = { review_id: state.review_id, messages: reviewMessages.value.map(m => ({ ...m })),
-    preferences: { ...(temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences) },
-    context: { ...context.value }, intent: replyIntent.value }
-  await runAnalysis(() => bridge()!.submit_review(payload), 'judging')
-}
-async function rewriteReply(index: number, action: string) {
-  if (operationsLocked.value || !state.task_id) return
-  await runAnalysis(() => bridge()!.rewrite_reply(state.task_id!, index, action, state.reply_revision ?? 0), 'rewriting')
-}
-async function undoReply(index: number) {
-  if (operationsLocked.value || !state.task_id) return
-  analysisBusy.value = true
-  try {
-    checked(await bridge()!.undo_reply(state.task_id, index, state.reply_revision ?? 0))
-    await refreshAnalysisProgress()
-  } catch (error) { notify(errorMessage(error), true) }
-  finally { analysisBusy.value = false }
-}
-async function rankReplies() {
-  if (operationsLocked.value || !state.task_id) return
-  await runAnalysis(() => bridge()!.rank_replies(state.task_id!, state.reply_revision ?? 0), 'ranking')
-}
-async function runAnalysis(start: () => Promise<AnalysisResult>, phase: string, newTask = false) {
-  analysisBusy.value = true
-  const previousPhase = state.phase
-  const previousRevision = progressRevision
-  let accepted = false
-  state.phase = phase
-  try {
-    if (!bridge()) throw m('bridge.unavailable')
-    const result = checked(await start())
-    accepted = true
-    if (progressRevision === previousRevision) {
-      state.task_id = result.task_id ?? (newTask ? null : state.task_id)
-      if (newTask) state.input_source = inputSource.value
-      state.failed_stage = null
-      state.retryable_stages = []
-      state.error = ''
-      state.error_message = undefined
-      if (newTask) state.context_stats = null
+      const result = checked(await api.preview_review({
+        review_id: reviewId, messages: reviewMessages.value.map(m => ({ ...m })),
+        context: { ...context.value },
+      }))
+      // A newer request, a newer draft or a discarded review wins.
+      if (token !== draftStatsToken || reviewId !== state.review_id || signature !== draftSignature.value) return
+      draftStats.value = result.context_stats
+      draftStatsSignature.value = signature
+    } catch (error) {
+      if (token === draftStatsToken) notify(errorMessage(error), true)
     }
-    trackingState = 'analysis'
-    // Fetch the authoritative task/phase even if the worker finished before polling.
-    await refreshAnalysisProgress()
-  } catch (error) { notify(errorMessage(error), true) }
-  finally {
-    if (!accepted && progressRevision === previousRevision) state.phase = previousPhase
-    analysisBusy.value = false
   }
+  if (immediate) await request()
+  else draftStatsTimer = window.setTimeout(() => { void request() }, 400)
 }
-async function cancelAnalysis() {
-  if (!state.task_id || !analysisRunning.value || analysisBusy.value || cancelBusy.value) return
-  cancelBusy.value = true
-  try {
-    checked(await bridge()!.cancel_analysis(state.task_id))
-    trackingState = 'analysis'
-    await refreshAnalysisProgress()
-  } catch (error) { notify(errorMessage(error), true) }
-  finally { cancelBusy.value = false }
-}
-async function retryAnalysis(stage: RetryStage) {
-  if (operationsLocked.value || !state.task_id || !retryStages.value.includes(stage)) return
-  const taskId = state.task_id
-  const phases: Record<RetryStage, string> = { capture: 'capturing', judge: 'judging', generate: 'generating', rank: 'ranking', rewrite: 'rewriting' }
-  await runAnalysis(() => bridge()!.retry_analysis(taskId, stage), phases[stage])
-}
-async function toggleTopmost() {
-  topmost.value = !topmost.value
-  try { await bridge()?.set_on_top(topmost.value) } catch { /* browser preview */ }
-}
-async function selectActiveModel() {
-  if (operationsLocked.value) return
-  activeModelBusy.value = true
-  try { if (bridge()) checked(await bridge()!.set_active_model(state.active_model_id)) }
-  catch (error) { notify(errorMessage(error), true) }
-  finally { activeModelBusy.value = false }
-}
-async function copyReply(reply: string) {
-  try {
-    if (bridge()) checked(await bridge()!.copy_text(reply))
-    else await navigator.clipboard.writeText(reply)
-    notify(m('replies.copied'))
-  } catch { notify(m('replies.copyFailed'), true) }
-}
-const intentLabels = computed<Record<string, string>>(() => ({
-  confirm_you_care: t('intent.confirm_you_care'), vent_anger: t('intent.vent_anger'), request_action: t('intent.request_action'),
-  seek_explanation: t('intent.seek_explanation'), casual_chat: t('intent.casual_chat'), close_topic: t('intent.close_topic'),
-}))
-const needLabels = computed<Record<string, string>>(() => ({ apology: t('need.apology'), action: t('need.action'), explanation: t('need.explanation'), care: t('need.care'), nothing: t('need.nothing') }))
-const actionLabels = computed<Record<string, string>>(() => ({
-  check_history: t('action.check_history'), apologize: t('action.apologize'), give_commitment: t('action.give_commitment'),
-  explain: t('action.explain'), acknowledge: t('action.acknowledge'), say_less: t('action.say_less'), make_plan: t('action.make_plan'),
-}))
-function percent(value: number | null | undefined) { return value == null ? '—' : new Intl.NumberFormat(locale.value, { style: 'percent', maximumFractionDigits: 0 }).format(value) }
-function danger(value: number | null | undefined) { return value == null ? '—' : `${new Intl.NumberFormat(locale.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value)}/9` }
 
-watch([locale, () => state.version], () => {
-  document.documentElement.lang = locale.value
-  document.title = t('app.title', { version: state.version })
-}, { immediate: true })
+watch(() => state.review_id, () => {
+  reviewOriginal.value = (state.review_messages ?? []).map(m => ({ ...m }))
+  reviewMessages.value = reviewOriginal.value.map(m => ({ ...m }))
+  draftStatsToken++
+  void refreshDraftStats(true)
+})
+watch(draftSignature, () => { if (state.review_id) void refreshDraftStats() })
+
+const canSubmitReview = computed(() => !!state.review_id && !operationsLocked.value && !contextTooLong.value
+  && draftCapacityOk.value && reviewMessages.value.some(m => m.text.trim())
+  && draftStatsCurrent.value && draftStatsWithinLimit.value)
+const retryStages = computed(() => (['capture', 'judge', 'generate', 'rank', 'rewrite'] as RetryStage[])
+  .filter(stage => state.retryable_stages.includes(stage) && (stage !== 'capture' || (state.input_source === 'desktop' && desktopReady.value))))
+
+// --- settings, language, module visibility --------------------------------
+
+async function setModuleVisibility(changes: Partial<Record<OptionalModule, boolean>>) {
+  const api = bridge()
+  if (visibilityBusy.value || busy.value || !api) return
+  visibilityBusy.value = true
+  try {
+    state.module_visibility = checked(await api.set_module_visibility(changes)).module_visibility
+  } catch (error) { notify(errorMessage(error), true) }
+  finally { visibilityBusy.value = false }
+}
+async function changeModuleVisibility(id: OptionalModule, event: Event) {
+  const checkbox = event.target as HTMLInputElement
+  await setModuleVisibility({ [id]: checkbox.checked })
+  checkbox.checked = moduleVisibility.value[id]
+}
 
 async function changeLanguage(event: Event) {
   const select = event.target as HTMLSelectElement
+  const api = bridge()
   if (languageBusy.value || busy.value) { select.value = state.language; return }
   const chosen = select.value as Language
   languageBusy.value = true
   try {
-    if (!bridge()) throw m('bridge.unavailable')
-    const result = checked(await bridge()!.set_language(chosen))
+    if (!api) throw m('bridge.unavailable')
+    const result = checked(await api.set_language(chosen))
     state.language = result.language
     state.resolved_language = result.resolved_language
     locale.value = result.resolved_language
@@ -768,14 +251,288 @@ async function changeLanguage(event: Event) {
   }
 }
 
+// --- model profiles --------------------------------------------------------
+
+const models = useModelProfiles(state, showModel, notify)
+// Template bindings. Vue's compiler resolves setup-scope names statically, so
+// each one has to be destructured explicitly rather than accessed as `models.x`.
+const {
+  editingId, draft, draftPreset, draftKeyVisible, modelOptions, modelStatus,
+  modelBusy, testing, showModelList, modelListIndex, modelNameInput,
+  selectedPreset, closeModelList, filteredModelOptions, chooseModel,
+  onModelNameKeydown, chooseProvider, refreshModels,
+  testConnection, canFetchModels,
+} = models
+
+function addModel() {
+  models.editingId.value = ''
+  models.resetDraft()
+  models.chooseProvider(state.provider_presets?.[0]?.id || 'custom')
+  showModel.value = true
+}
+function editModel(item: Profile) {
+  models.editingId.value = item.id
+  Object.assign(models.draft, { ...item, api_key: '' })
+  models.draftPreset.value = models.matchPreset()?.id || 'custom'
+  models.modelOptions.value = [...(models.selectedPreset.value?.models || [])]
+  models.modelStatus.value = item.key_configured ? m('key.savedHint') : m('model.listHintEdit')
+  showModel.value = true
+}
+function saveModel() {
+  const draft = models.draft
+  if (!draft.name.trim() || !draft.base_url.trim() || !draft.model.trim()) { notify(m('model.required'), true); return }
+  const id = models.editingId.value || crypto.randomUUID()
+  const next: Profile = { ...draft, id, name: draft.name.trim(), base_url: draft.base_url.trim(), model: draft.model.trim(), max_tokens: Number(draft.max_tokens) || null }
+  delete next.key_configured
+  const index = state.profiles.findIndex(item => item.id === id)
+  if (index >= 0) state.profiles.splice(index, 1, next)
+  else state.profiles.push(next)
+  if (!state.active_model_id) state.active_model_id = id
+  showModel.value = false
+  notify(m('model.staged'))
+}
+function removeModel(item: Profile) { pendingDelete.value = item }
+function confirmDelete() {
+  const item = pendingDelete.value
+  if (!item) return
+  pendingDelete.value = null
+  state.profiles = state.profiles.filter(profile => profile.id !== item.id)
+  if (state.active_model_id === item.id) state.active_model_id = state.profiles[0]?.id || ''
+}
+
+// --- capture target selection ----------------------------------------------
+
+const selection = useSelectionBinding(state, notify,
+  (reason, active) => hold(reason, active), () => operationsLocked.value)
+
+async function changeSelectionMode(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const original = selection.selectionMode.value
+  if (!selection.supportsBinding()) { select.value = original; return }
+  if (!await discardReview()) { select.value = original; return }
+  await selection.changeSelectionMode(select.value as SelectionMode, () => sync.refreshSelection(true))
+  select.value = selection.selectionMode.value
+}
+async function chooseBinding() {
+  if (bindingBusy.value || analysisBusy.value || calibrationBusy.value || cancelBusy.value
+      || busy.value || languageBusy.value || !await discardReview()) return
+  await selection.chooseBinding()
+}
+
+async function confirmBinding() {
+  // The dialog is deliberately part of the busy lock, so this checks only the
+  // per-operation flags instead of the global one.
+  if (bindingBusy.value || analysisBusy.value || calibrationBusy.value || cancelBusy.value
+      || busy.value || languageBusy.value || !await discardReview()) return
+  await selection.confirmBinding(() => sync.refreshSelection(true))
+}
+async function calibrate() {
+  if (operationsLocked.value || !await discardReview()) return
+  await selection.calibrate(() => sync.refreshAnalysisProgress(), (value) => sync.setTracking(value))
+}
+const {
+  selectionMode, desktopReady, bindingStatusText,
+  bindingCandidates, selectedBindingId, showBinding,
+} = selection
+
+async function refreshBindingCandidates() {
+  await selection.refreshBindingCandidates()
+}
+
+// --- analysis --------------------------------------------------------------
+
+const canAnalyze = computed(() => !operationsLocked.value && !contextTooLong.value && (inputSource.value === 'text'
+  ? !!textInput.value.trim() && !textTooLong.value : desktopReady.value))
+
+async function runAnalysis(start: () => Promise<AnalysisResult>, phase: string, newTask = false) {
+  return withLock('analysis-request', async () => {
+    const previousPhase = state.phase
+    const previousRevision = state.revision
+    let accepted = false
+    state.phase = phase
+    try {
+      if (!bridge()) throw m('bridge.unavailable')
+      const result = checked(await start())
+      accepted = true
+      // Only trust this when no authoritative snapshot arrived meanwhile.
+      if (state.revision === previousRevision) {
+        state.task_id = result.task_id ?? (newTask ? null : state.task_id)
+        if (newTask) state.input_source = inputSource.value
+        state.failed_stage = null
+        state.retryable_stages = []
+        state.error = ''
+        state.error_message = undefined
+        if (newTask) state.context_stats = null
+      }
+      sync.setTracking('analysis')
+      // Fetch the authoritative task/phase even if the worker finished first.
+      await sync.refreshAnalysisProgress()
+    } catch (error) { notify(errorMessage(error), true) }
+    finally {
+      if (!accepted && state.revision === previousRevision) state.phase = previousPhase
+    }
+  })
+}
+
+async function analyze() {
+  if (!canAnalyze.value) return
+  if (reviewDirty.value && !window.confirm(t('review.replaceConfirm'))) return
+  const preferences = temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences
+  await runAnalysis(() => inputSource.value === 'text'
+    ? bridge()!.analyze_text({ text: textInput.value, preferences: { ...preferences }, context: { ...context.value }, intent: replyIntent.value })
+    : bridge()!.analyze({ ...preferences }, { ...context.value }, replyIntent.value),
+  inputSource.value === 'desktop' ? 'capturing' : 'judging', true)
+}
+async function submitReview() {
+  if (!canSubmitReview.value || !state.review_id) return
+  const payload = {
+    review_id: state.review_id, messages: reviewMessages.value.map(m => ({ ...m })),
+    preferences: { ...(temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences) },
+    context: { ...context.value }, intent: replyIntent.value,
+  }
+  await runAnalysis(() => bridge()!.submit_review(payload), 'judging')
+}
+async function discardReview() {
+  if (!state.review_id) return true
+  if (reviewDirty.value && !window.confirm(t('review.replaceConfirm'))) return false
+  try {
+    checked(await bridge()!.discard_review(state.review_id))
+    await sync.refreshAnalysisProgress()
+    return true
+  } catch (error) { notify(errorMessage(error), true); return false }
+}
+async function switchInput(source: 'desktop' | 'text') {
+  if (source === inputSource.value || operationsLocked.value || !await discardReview()) return
+  inputSource.value = source
+}
+async function navigateSettings() {
+  if (!await discardReview()) return
+  page.value = 'settings'
+}
+async function rewriteReply(index: number, action: string) {
+  if (operationsLocked.value || !state.task_id) return
+  await runAnalysis(() => bridge()!.rewrite_reply(state.task_id!, index, action, state.reply_revision ?? 0), 'rewriting')
+}
+async function undoReply(index: number) {
+  if (operationsLocked.value || !state.task_id) return
+  await withLock('analysis-request', async () => {
+    try {
+      checked(await bridge()!.undo_reply(state.task_id!, index, state.reply_revision ?? 0))
+      await sync.refreshAnalysisProgress()
+    } catch (error) { notify(errorMessage(error), true) }
+  })
+}
+async function rankReplies() {
+  if (operationsLocked.value || !state.task_id) return
+  await runAnalysis(() => bridge()!.rank_replies(state.task_id!, state.reply_revision ?? 0), 'ranking')
+}
+async function cancelAnalysis() {
+  // Cancelling must remain available while the analysis itself is running, so
+  // this checks only the per-operation flags, not the global lock.
+  if (!state.task_id || !analysisRunning.value || analysisBusy.value || cancelBusy.value) return
+  await withLock('cancel', async () => {
+    try {
+      checked(await bridge()!.cancel_analysis(state.task_id!))
+      sync.setTracking('analysis')
+      await sync.refreshAnalysisProgress()
+    } catch (error) { notify(errorMessage(error), true) }
+  })
+}
+async function retryAnalysis(stage: RetryStage) {
+  if (operationsLocked.value || !state.task_id || !retryStages.value.includes(stage)) return
+  const taskId = state.task_id
+  const phases: Record<RetryStage, string> = {
+    capture: 'capturing', judge: 'judging', generate: 'generating', rank: 'ranking', rewrite: 'rewriting',
+  }
+  await runAnalysis(() => bridge()!.retry_analysis(taskId, stage), phases[stage])
+}
+
+// --- window, clipboard, settings save, updates -----------------------------
+
+const {
+  updateInfo, updateChecking, updateBusy, updatePercent, updateReady,
+  updateRunning, updateStatusText, checkForUpdates, startUpdateDownload,
+  cancelUpdateDownload, applyUpdateNow,
+} = updates
+
+async function toggleTopmost() {
+  topmost.value = !topmost.value
+  try { await bridge()?.set_on_top(topmost.value) } catch { /* browser preview */ }
+}
+async function selectActiveModel() {
+  const api = bridge()
+  if (!api) return
+  await withLock('active-model', async () => {
+    try { checked(await api.set_active_model(state.active_model_id)) }
+    catch (error) { notify(errorMessage(error), true) }
+  })
+}
+async function copyReply(reply: string) {
+  try {
+    const api = bridge()
+    if (api) checked(await api.copy_text(reply))
+    else await navigator.clipboard.writeText(reply)
+    notify(m('replies.copied'))
+  } catch { notify(m('replies.copyFailed'), true) }
+}
+async function saveSettings() {
+  const api = bridge()
+  if (!api) return
+  await withLock('settings', async () => {
+    try {
+      const next = checked(await api.save_settings(JSON.stringify({
+        jev_api_key: jevKey.value, clear_jev_key: clearJevKey.value,
+        relationship: state.relationship,
+        allowed_titles: state.allowed_titles,
+        active_model_id: state.active_model_id,
+        profiles: state.profiles,
+        reply_preferences: { ...state.reply_preferences },
+      })))
+      sync.applyState(next)
+      jevKey.value = ''
+      clearJevKey.value = false
+      page.value = 'home'
+      notify(m('settings.saved'))
+    } catch (error) { notify(errorMessage(error), true) }
+  })
+}
+
+// --- result labels ---------------------------------------------------------
+
+const intentLabels = computed<Record<string, string>>(() => ({
+  confirm_you_care: t('intent.confirm_you_care'), vent_anger: t('intent.vent_anger'), request_action: t('intent.request_action'),
+  seek_explanation: t('intent.seek_explanation'), casual_chat: t('intent.casual_chat'), close_topic: t('intent.close_topic'),
+}))
+const needLabels = computed<Record<string, string>>(() => ({ apology: t('need.apology'), action: t('need.action'), explanation: t('need.explanation'), care: t('need.care'), nothing: t('need.nothing') }))
+const actionLabels = computed<Record<string, string>>(() => ({
+  check_history: t('action.check_history'), apologize: t('action.apologize'), give_commitment: t('action.give_commitment'),
+  explain: t('action.explain'), acknowledge: t('action.acknowledge'), say_less: t('action.say_less'), make_plan: t('action.make_plan'),
+}))
+const statusTone = computed(() => state.phase === 'error' ? 'danger' : state.phase === 'idle' ? 'neutral' : 'working')
+const activeProfile = computed(() => state.profiles.find(p => p.id === state.active_model_id))
+const endpointPlaceholder = computed(() => draft.protocol === 'anthropic'
+  ? 'https://api.anthropic.com/v1'
+  : draft.protocol === 'openai-responses'
+    ? 'https://api.openai.com/v1'
+    : 'https://api.example.com/v1')
+function percent(value: number | null | undefined) { return value == null ? '—' : new Intl.NumberFormat(locale.value, { style: 'percent', maximumFractionDigits: 0 }).format(value) }
+function danger(value: number | null | undefined) { return value == null ? '—' : `${new Intl.NumberFormat(locale.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value)}/9` }
+
+watch([locale, () => state.version], () => {
+  document.documentElement.lang = locale.value
+  document.title = t('app.title', { version: state.version })
+}, { immediate: true })
+
 onMounted(() => {
-  if (bridge()) void loadState()
-  else window.addEventListener('pywebviewready', loadState, { once: true })
-  selectionPollTimer = window.setInterval(() => { void pollSelection() }, 1500)
-  pollTimer = window.setInterval(() => { void pollProgress() }, 850)
-  window.setTimeout(() => { if (updateInfo.value === null) void checkForUpdates(false) }, 4000)
+  if (bridge()) void sync.loadState()
+  else window.addEventListener('pywebviewready', () => { void sync.loadState() }, { once: true })
+  window.setTimeout(() => { if (updates.updateInfo.value === null) void updates.checkForUpdates(false) }, 4000)
 })
-onBeforeUnmount(() => { window.removeEventListener('pywebviewready', loadState); window.clearInterval(pollTimer); window.clearInterval(selectionPollTimer); window.clearTimeout(toastTimer); window.clearTimeout(addressTimer); window.clearTimeout(keyTimer) })
+onBeforeUnmount(() => {
+  window.clearTimeout(toastTimer)
+  window.clearTimeout(draftStatsTimer)
+  models.dispose()
+})
 </script>
 
 <template>
@@ -822,15 +579,15 @@ onBeforeUnmount(() => { window.removeEventListener('pywebviewready', loadState);
           <button class="button button-quiet" :disabled="operationsLocked" @click="temporaryOverrides = {}; temporaryEnabled = false">{{ t('feature.resetOverrides') }}</button>
         </div>
         <label class="field-label" for="reply-intent">{{ t('review.intent') }}</label>
-        <div class="select-wrap"><select id="reply-intent" v-model="replyIntent" :disabled="operationsLocked"><option v-for="intent in replyIntents" :key="intent" :value="intent">{{ t(`review.intent.${intent}`) }}</option></select></div>
-        <ContextOptions v-model="context" :disabled="operationsLocked" :stats="draftStats ?? state.context_stats" />
+        <div class="select-wrap"><select id="reply-intent" v-model="replyIntent" :disabled="operationsLocked"><option v-for="intent in replyIntentOptions" :key="intent" :value="intent">{{ t(`review.intent.${intent}`) }}</option></select></div>
+        <ContextOptions v-model="context" :disabled="operationsLocked" :limit="textLimit" :stats="draftStats ?? state.context_stats" />
       </section>
 
       <section v-if="state.review_id" class="surface review-panel">
         <h2>{{ t('review.title') }}</h2><p class="field-hint">{{ t('review.help') }}</p>
         <MessageReview v-model="reviewMessages" :disabled="operationsLocked" />
         <p v-if="!reviewMessages.some(m => m.text.trim())" class="text-input-error" role="alert">{{ t('review.empty') }}</p>
-        <p v-if="(draftStats?.characters ?? 0) > textLimit" class="text-input-error" role="alert">{{ t('context.tooLong', { limit: textLimit }) }}</p>
+        <p v-if="draftStats && !draftStatsWithinLimit" class="text-input-error" role="alert">{{ t('context.tooLong', { limit: textLimit }) }}</p>
         <p v-if="state.review_id && !draftCapacityOk" class="text-input-error" role="alert">{{ t('review.capacityExceeded') }}</p>
         <div class="reply-actions">
           <button class="button button-primary" :disabled="!canSubmitReview" @click="submitReview">{{ t('review.submit') }}</button>
@@ -904,7 +661,7 @@ onBeforeUnmount(() => { window.removeEventListener('pywebviewready', loadState);
               <p>{{ suggestion.text }}<span v-if="suggestion.recommended" class="recommend-badge">{{ t('replies.recommended') }}</span><span v-if="state.reply_histories?.[index]" class="recommend-badge">{{ t('review.rewritten') }}</span></p>
               <div v-if="state.ranking_valid !== false" class="suggestion-confidence"><span>{{ t('replies.score') }} <strong>{{ percent(suggestion.probability) }}</strong></span><span v-if="suggestion.confidence !== null">{{ t('replies.confidence') }} <strong>{{ percent(suggestion.confidence) }}</strong></span></div>
               <div class="reply-actions rewrite-actions">
-                <button v-for="action in ['shorter', 'natural', 'gentle']" :key="action" class="button button-outline" :disabled="operationsLocked" @click="rewriteReply(index, action)">{{ t(`review.${action}`) }}</button>
+                <button v-for="action in rewriteActionOptions" :key="action" class="button button-outline" :disabled="operationsLocked" @click="rewriteReply(index, action)">{{ t(`review.${action}`) }}</button>
                 <button v-if="state.reply_histories?.[index]" class="button button-outline" :disabled="operationsLocked" @click="undoReply(index)">{{ t('review.undo') }}</button>
               </div>
             </div>

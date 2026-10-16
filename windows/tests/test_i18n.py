@@ -6,8 +6,10 @@ import re
 import pytest
 
 from jev_windows import app, config, i18n
+from jev_windows.deepseek_client import REWRITE_ACTION_IDS
 from jev_windows.models import Rect
-from tools.jev.questions import JUDGE_QUESTIONS
+from jev_windows.reply_intent import REPLY_INTENT_IDS
+from jev_windows.questions import JUDGE_QUESTIONS
 
 
 LOCALES = ("zh-CN", "en", "fr", "ru", "ja", "ko")
@@ -188,3 +190,19 @@ def test_all_static_message_keys_exist():
         source = path.read_text(encoding="utf-8")
         for key in re.findall(r"\b(?:msg|m|t|translate)\(['\"]([\w.]+)['\"]", source):
             assert key in i18n.catalog("zh-CN"), (path, key)
+
+
+def test_every_published_intent_and_rewrite_action_has_a_translation():
+    """The UI builds these keys from ids, so a missing key would show raw text."""
+    for locale in LOCALES:
+        catalog = i18n.catalog(locale)
+        for intent in REPLY_INTENT_IDS:
+            assert catalog.get(f"review.intent.{intent}", "").strip(), (locale, intent)
+        for action in REWRITE_ACTION_IDS:
+            assert catalog.get(f"review.{action}", "").strip(), (locale, action)
+
+
+def test_bridge_publishes_the_intent_and_rewrite_catalogue(api):
+    state = api.get_state()
+    assert state["reply_intents"] == list(REPLY_INTENT_IDS)
+    assert state["rewrite_actions"] == list(REWRITE_ACTION_IDS)

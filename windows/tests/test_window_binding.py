@@ -284,13 +284,21 @@ def test_same_target_reselection_and_resize_keep_context(desktop):
     second = service.bind(Rect(50, 50, 400, 300))
     assert service.same_target(first, second)
     assert not service.same_target(None, second)
-    service.clear(first)
-    assert not service.same_target(first, second)
     assert service.status(second)["status"] == "bound"
-    candidate = service.candidates(second)[0]["id"]
-    service.clear()
-    assert service.status(second)["status"] == "needs_confirmation"
-    error("binding.candidateExpired", lambda: service.confirm(second, candidate))
+    assert service.resolve(second).rect == Rect(50, 50, 400, 300)
+
+
+def test_a_service_without_runtime_needs_confirmation_and_expires_candidates(desktop):
+    """A restart drops every live handle: persisted descriptors are not trusted."""
+    _, descriptor = make_binding()
+    candidate = binding.WindowBindingService()
+    candidate_id = candidate.candidates(descriptor)[0]["id"]
+    # A fresh service holds no runtime state, so the descriptor cannot resolve
+    # and its earlier candidate ids are meaningless.
+    restarted = binding.WindowBindingService()
+    assert restarted.status(descriptor)["status"] == "needs_confirmation"
+    error("binding.candidateExpired", lambda: restarted.confirm(descriptor, candidate_id))
+    error("binding.needsConfirmation", lambda: restarted.resolve(descriptor))
 
 
 @pytest.mark.parametrize("change,key", [

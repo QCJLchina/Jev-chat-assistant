@@ -10,6 +10,10 @@ export type SelectionBinding = {
   display_name?: string; reason?: string
 }
 export type BindingCandidate = { id: string; title: string }
-export const contextInputLimit = 20_000
+export type InputLimits = { text: number; draft_messages: number; draft_characters: number }
+// Fallbacks for a bridge-less browser preview only. The backend publishes the
+// authoritative budgets via `limits`; these must never be treated as real limits
+// and must stay equal to jev_windows/state.py LIMITS.
+export const fallbackLimits: InputLimits = { text: 20_000, draft_messages: 20_000, draft_characters: 200_000 }
 export const defaultContext: AnalysisContext = { prior_text: '', background: '', message_limit: null }
 export const unicodeLength = (text: string) => Array.from(text).length

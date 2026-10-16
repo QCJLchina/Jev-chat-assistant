@@ -1,4 +1,4 @@
-from jev_windows import app, analysis, task_controller
+from jev_windows import app, task_controller
 from jev_windows.calibration import overlay_geometry
 from jev_windows.config import AppConfig
 from jev_windows.models import Rect
@@ -36,7 +36,7 @@ def test_second_analysis_cannot_start_while_first_worker_is_pending(monkeypatch)
         "load",
         classmethod(lambda cls: cls(language="zh-CN", chat_rect=Rect(0, 0, 800, 600), selection_mode="screen")),
     )
-    # Analysis orchestration lives in its own module now; patch its seams.
+    # Orchestration (and its worker threads) lives in the controller module.
     monkeypatch.setattr(task_controller, "load_api_key", lambda: "test-key")
     monkeypatch.setattr(task_controller, "load_model_api_key", lambda _profile_id: "")
     started = []
@@ -50,7 +50,7 @@ def test_second_analysis_cannot_start_while_first_worker_is_pending(monkeypatch)
         def start(self):
             started.append(self)
 
-    monkeypatch.setattr(analysis.threading, "Thread", PendingWorker)
+    monkeypatch.setattr(task_controller.threading, "Thread", PendingWorker)
     api = app.DesktopApi()
 
     first = api.analyze()

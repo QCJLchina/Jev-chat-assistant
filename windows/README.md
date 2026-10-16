@@ -1,6 +1,6 @@
 # Jev 对话助手（Windows）
 
-**版本：v1.4.1** · [下载 Windows 版](https://github.com/QCJLchina/Jev-chat-assistant/releases/tag/v1.4.1)
+**版本：v1.4.2** · [下载 Windows 版](https://github.com/QCJLchina/Jev-chat-assistant/releases/tag/v1.4.2)
 
 Windows 桌面版使用 Vue 3 + TypeScript 界面和 pywebview 窗口，保留 Python 本地 OCR、Jev 判断、Windows 凭据管理器和本地安全检查。它可框选桌面上的任意聊天应用，不要求微信运行；不读取微信数据库，不注入微信进程，也不调用微信接口。
 
@@ -107,7 +107,7 @@ powershell -ExecutionPolicy Bypass -File .\windows\build.ps1 -SkipFrontendBuild
 
 应用支持在软件内自行拉取更新。启动后会延迟几秒静默检查 GitHub Releases；发现新版本时主页顶部出现提示横幅，也可以在设置页的"版本与更新"中手动检查。检查只向 `api.github.com` 查询最新版本号，不发送任何聊天内容。
 
-确认更新后，应用在后台下载 Release 压缩包（可查看进度、可取消），随后进行 SHA256 校验（发布附件包含 `SHA256SUMS.txt` 时启用；否则降级为大小校验）并解压暂存。点击"重启并安装更新"后，主程序退出，辅助程序 `update_helper.exe` 用暂存内容原子替换安装目录并自动重启新版本；替换过程中任何一步失败都会回滚到旧版本，聊天数据与设置保存在 `%APPDATA%`，不受更新影响。
+确认更新后，应用在后台下载 Release 压缩包（可查看进度、可取消），随后校验 SHA-256 并解压暂存。发布附件必须提供有效的 SHA-256 校验值：缺少校验值时应用会禁用下载和安装按钮，并说明原因。点击"重启并安装更新"后，主程序退出，辅助程序 `update_helper.exe` 用暂存内容原子替换安装目录并自动重启新版本；替换过程中任何一步失败都会回滚到旧版本，聊天数据与设置保存在 `%APPDATA%`，不受更新影响。
 
 ## 隐私边界
 

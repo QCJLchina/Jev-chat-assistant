@@ -9,11 +9,12 @@ from dataclasses import dataclass, field
 from . import analysis as workflow
 from .config import AppConfig, ModelProfile, load_api_key, load_model_api_key
 from .deepseek_client import is_local_base_url
+from .deepseek_client import REWRITE_ACTION_IDS, rewrite_reply
 from .i18n import LocalizedError, Message as LocalizedMessage, msg, translate
 from .input_text import parse_text
 from .reply_preferences import resolve_preferences, validate_preferences
 from .models import Analysis, ChatSnapshot, Message
-from .reply_intent import validate_intent
+from .reply_intent import REPLY_INTENT_IDS, validate_intent
 from .deepseek_client import rewrite_reply
 from .context import normalize_context, compose_context
 from .review_limits import validate_draft
@@ -171,6 +172,49 @@ class AnalysisController:
                                  ranking_valid=False, task_intent="general",
                                  error="", status=msg("status.initial"), phase="idle")
 
+    def _compose_review(self, old, messages, context):
+        """Shared validation + composition for previewing and submitting a draft.
+
+        Returns the effective snapshot and its statistics. The backend owns the
+        prefix parser and the character budget, so the UI never recomputes them.
+        """
+        validate_draft(messages, wire=True)
+        options = normalize_context(context)
+        corrected = []
+        for message in messages:
+            if (not isinstance(message, dict) or message.get("side") not in {"me", "other"}
+                    or not isinstance(message.get("text"), str)):
+                raise ValueError(msg("review.invalidMessages"))
+            if message["text"].strip():
+                corrected.append(Message(message["side"], message["text"]))
+        if not corrected:
+            raise ValueError(msg("feature.emptyText"))
+        original = old.original_snapshot
+        # Scan the original capture, the initial supplements and the edited
+        # draft together, so deleting transaction text cannot bypass the check.
+        raw = original.raw_text + "\n" + "\n".join(m.text for m in original.messages)
+        raw += "\n" + old.context_options.get("prior_text", "") + "\n" + old.context_options.get("background", "")
+        raw += "\n" + "\n".join(m.text for m in corrected)
+        return compose_context(ChatSnapshot(original.title, corrected, raw), options)
+
+    def preview_review(self, review_id, messages, context=None):
+        """Statistics for an edited draft. Read-only: starts nothing, changes nothing."""
+        with self.progress.lock:
+            old = self._lookup(review_id)
+            if not old.review or old.original_snapshot is None:
+                raise ValueError(msg("feature.taskExpired"))
+            _, stats = self._compose_review(old, messages, context)
+        return {"ok": True, "context_stats": stats}
+
+    def discard_review(self, review_id):
+        """End an unconfirmed draft, keeping the busy/idle rule in one place."""
+        with self.progress.lock:
+            job = self._lookup(review_id)
+            if not job.review or self.progress.phase() not in {"idle", "error"}:
+                raise ValueError(msg("feature.taskInactive"))
+            self.invalidate()
+        return {"ok": True}
+
     def submit_review(self, review_id, messages, settings, locale, preferences=None, context=None, intent="general", window=None):
         """Original text is held by the backend and cannot be overwritten by edits."""
         with self.progress.lock:
@@ -179,22 +223,7 @@ class AnalysisController:
                 raise ValueError(msg("error.busy"))
             if not old.review or old.original_snapshot is None:
                 raise ValueError(msg("feature.taskExpired"))
-            validate_draft(messages, wire=True)
-            context = normalize_context(context)
-            corrected = []
-            for message in messages:
-                if (not isinstance(message, dict) or message.get("side") not in {"me", "other"}
-                        or not isinstance(message.get("text"), str)):
-                    raise ValueError(msg("review.invalidMessages"))
-                if message["text"].strip():
-                    corrected.append(Message(message["side"], message["text"]))
-            if not corrected:
-                raise ValueError(msg("feature.emptyText"))
-            original = old.original_snapshot
-            raw = original.raw_text + "\n" + "\n".join(m.text for m in original.messages)
-            raw += "\n" + old.context_options.get("prior_text", "") + "\n" + old.context_options.get("background", "")
-            raw += "\n" + "\n".join(m.text for m in corrected)
-            snapshot, stats = compose_context(ChatSnapshot(original.title, corrected, raw), context)
+            snapshot, stats = self._compose_review(old, messages, context)
             key = load_api_key()
             if not key:
                 raise ValueError(msg("error.jevKey"))
@@ -245,7 +274,7 @@ class AnalysisController:
         with self.progress.lock:
             old = self._reply_job(task_id, revision)
             if (type(index) is not int or not 0 <= index < len(old.replies)
-                    or action not in {"shorter", "natural", "gentle"} or not old.profile):
+                    or action not in REWRITE_ACTION_IDS or not old.profile):
                 raise ValueError(msg("review.invalidAction"))
             job = copy.copy(old)
             job.cancel = threading.Event()

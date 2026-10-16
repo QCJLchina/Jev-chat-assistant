@@ -41,6 +41,23 @@ jobs:
           # 避免 Windows PowerShell 5.1 将 GITHUB_OUTPUT 写成 UTF-16。
           Add-Content $env:GITHUB_OUTPUT "version=$version" -Encoding ascii
 
+      # 文档里的产品版本必须与代码一致，否则用户看到的版本号会悄悄漂移。
+      - name: 校验 README 版本一致
+        shell: pwsh
+        run: |
+          $version = (Get-Content 'windows/jev_windows/__init__.py' -Raw | Select-String -Pattern '__version__\s*=\s*"([^"]+)"').Matches.Groups[1].Value
+          $readmes = @('README.md', 'windows/README.md') + (Get-ChildItem 'docs/README.*.md' | ForEach-Object { $_.FullName })
+          foreach ($readme in $readmes) {
+            $content = Get-Content -LiteralPath $readme -Raw -Encoding UTF8
+            # 只检查标题处的当前版本行，不含历史版本章节。
+            $current = [regex]::Match($content, '(?m)^\*\*[^*\r\n]*?v(\d+\.\d+\.\d+)[^*]*\*\*')
+            if (-not $current.Success) { throw "$readme 缺少形如 **版本：vX.Y.Z** 的当前版本行" }
+            if ($current.Groups[1].Value -ne $version) {
+              throw "$readme 当前版本为 v$($current.Groups[1].Value)，与 windows/jev_windows/__init__.py 的 $version 不一致"
+            }
+          }
+          Write-Host "所有 README 当前版本与 $version 一致"
+
       - name: 配置 Node.js
         uses: actions/setup-node@v4
         with:
@@ -116,6 +133,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '模块显示开关冒烟测试失败' }
             python windows/tests/ui_security_smoke.py
             if ($LASTEXITCODE -ne 0) { throw '安全界面冒烟测试失败' }
+            python windows/tests/ui_update_flow_smoke.py
+            if ($LASTEXITCODE -ne 0) { throw '更新进度与异步锁回归失败' }
             python windows/tests/ui_context_binding_smoke.py --report-dir context-binding-smoke-report
             if ($LASTEXITCODE -ne 0) { throw '完整上下文与窗口绑定界面测试失败' }
             python windows/tests/ui_localization_smoke.py

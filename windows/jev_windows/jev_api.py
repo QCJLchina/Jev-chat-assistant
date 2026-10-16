@@ -9,7 +9,7 @@ from threading import Event
 import urllib.error
 import urllib.request
 
-from tools.jev.questions import JUDGE_QUESTIONS, build_rank_question, build_state
+from .questions import JUDGE_QUESTIONS, build_rank_question, build_state
 
 from .models import Analysis, ChatSnapshot
 

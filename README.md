@@ -2,7 +2,19 @@
 
 [简体中文](README.md) | [English](docs/README.en.md) | [Français](docs/README.fr.md) | [Русский](docs/README.ru.md) | [日本語](docs/README.ja.md) | [한국어](docs/README.ko.md)
 
-**版本：v1.4.0**
+**版本：v1.4.2**
+
+## v1.4.2 修复与维护
+
+- 修复应用内更新进度条不刷新的问题，恢复语言切换及更新请求的忙碌锁与防重复检查。
+- 校对统计统一使用后端解析结果，拆分前端职责，移除未使用的旧分析流程。
+- 隔离测试配置目录，避免回归测试覆盖本机设置；新增更新进度与异步锁界面回归测试。
+
+## v1.4.1 安全加固
+
+- **更新包必须校验**：Release 附件缺少有效 SHA-256 时禁用下载与安装，并说明原因。
+- **错误信息脱敏**：Jev 与回复模型的失败不再展示 HTTP 响应正文，未知异常统一为通用提示。
+- **校对容量上限**：草稿最多 20,000 条消息、200,000 字符；超限保留草稿并明确提示。
 
 ## v1.4.0 新功能
 
@@ -28,7 +40,7 @@ Windows 版可框选桌面上的聊天区域，使用本地 OCR 识别可见文�
 - **回复偏好**：选择简短或详细、自然／正式／委婉／直接，以及六种回复语言或跟随界面语言；支持全局默认与不落盘的本次覆盖。
 - **任务隔离**：开始分析时冻结配置，旧请求结果不会覆盖新任务；聊天和阶段缓存仅保留在内存。
 
-[下载 v1.4.0 Windows 版](https://github.com/QCJLchina/Jev-chat-assistant/releases/tag/v1.4.0) · [完整更新日志](windows/CHANGELOG.md)
+[下载 v1.4.2 Windows 版](https://github.com/QCJLchina/Jev-chat-assistant/releases/tag/v1.4.2) · [完整更新日志](windows/CHANGELOG.md)
 
 ## 环境要求
 

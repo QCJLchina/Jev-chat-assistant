@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) | [English](README.en.md) | [Français](README.fr.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-**Version: v1.4.0**
+**Version: v1.4.2**
 
 ## v1.4.0 new features
 
@@ -74,7 +74,7 @@ Build output: `dist\Jev对话助手\Jev对话助手.exe`. PyInstaller bundles th
 
 The app can fetch updates on its own. A few seconds after launch it silently checks GitHub Releases; when a new version exists, a banner appears at the top of the home page, and you can also check manually under "Version & updates" in settings. The check only queries `api.github.com` for the latest version number — no chat content is ever sent.
 
-Once you confirm, the app downloads the release archive in the background (with progress and cancel support), verifies its SHA256 (enabled when the release ships a `SHA256SUMS.txt`; otherwise falls back to a size check) and extracts it to a staging folder. Clicking "Restart & install update" exits the main program; the helper `update_helper.exe` atomically swaps the install directory and restarts the new version. If any step fails, it rolls back to the old version. Settings and data live in `%APPDATA%` and are unaffected by updates.
+Once you confirm, the app downloads the release archive in the background (with progress and cancel support), verifies its SHA-256 checksum and extracts it to a staging folder. The release asset must publish a valid SHA-256 digest; without one the app disables downloading and installing, and says why. Clicking "Restart & install update" exits the main program; the helper `update_helper.exe` atomically swaps the install directory and restarts the new version. If any step fails, it rolls back to the old version. Settings and data live in `%APPDATA%` and are unaffected by updates.
 
 ## Privacy
 

@@ -1,12 +1,14 @@
 """Offline provider, credential isolation, and local-model regressions."""
 import json
 import re
+import types
 from dataclasses import asdict
 from urllib.parse import urlsplit
 
 import pytest
 
-from jev_windows import analysis, app, config, deepseek_client, providers
+from jev_windows import analysis, app, config, deepseek_client, providers, task_controller
+from jev_windows.models import Analysis
 from jev_windows.state import ProgressState
 
 
@@ -117,11 +119,26 @@ def test_deepseek_legacy_credential_migration(monkeypatch, pid):
 
 @pytest.mark.parametrize("url,active", [("http://localhost:11434/v1", True), ("https://remote.test/v1", False)])
 def test_analysis_local_profile_needs_no_key(monkeypatch, url, active):
+    """Only a loopback reply model may be used without a stored credential."""
     profile = config.ModelProfile("p1", "P", url, "m")
     settings = config.AppConfig(model_profiles=[profile], active_model_id="p1")
-    monkeypatch.setattr(analysis, "load_model_api_key", lambda _id: "")
-    service = analysis.AnalysisService(settings, ProgressState("zh-CN"))
-    assert (service._active_profile() is profile) is active
+    monkeypatch.setattr(task_controller, "load_api_key", lambda: "judge-key")
+    monkeypatch.setattr(task_controller, "load_model_api_key", lambda _id: "")
+    monkeypatch.setattr(task_controller, "parse_text", lambda _text: types.SimpleNamespace(messages=[]))
+    progress = ProgressState("zh-CN")
+    controller = task_controller.AnalysisController(progress)
+    # A remote profile without a key is dropped, so the job judges only and
+    # stops before generating; a loopback profile is kept and generates.
+    monkeypatch.setattr(task_controller.workflow, "judge", lambda *a, **k: Analysis(true_intent="request_action"))
+    monkeypatch.setattr(task_controller.workflow, "generate_suggestions", lambda *a, **k: ["a", "b", "c"])
+    monkeypatch.setattr(task_controller.threading, "Thread", lambda *a, **k: types.SimpleNamespace(start=lambda: None))
+    controller.start(settings, "zh-CN", text="对方：你好", review=False)
+    # Settings are frozen by value at start: a loopback profile is kept, while
+    # a remote profile without a stored credential is dropped entirely.
+    assert (controller.job.profile is not None) is active
+    if active:
+        assert controller.job.profile.base_url == url
+    assert controller.job.model_key == ""
 
 
 @pytest.mark.parametrize("raw,expected_ids,active", [

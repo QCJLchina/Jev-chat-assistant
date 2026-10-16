@@ -28,8 +28,9 @@ from .config import (
     save_api_key,
     save_model_api_key,
 )
-from .deepseek_client import SUPPORTED_PROTOCOLS, is_local_base_url, list_models, test_connection
+from .deepseek_client import SUPPORTED_PROTOCOLS, REWRITE_ACTION_IDS, is_local_base_url, list_models, test_connection
 from .providers import preset_data
+from .reply_intent import REPLY_INTENT_IDS
 from .i18n import (
     LANGUAGES,
     bridge_errors,
@@ -39,13 +40,90 @@ from .i18n import (
     translate,
 )
 from .models import Rect
-from .state import ProgressState
+from .state import LIMITS, ProgressState
 from .update_service import UpdateService
 from .windows_api import ensure_dpi_awareness, virtual_screen_rect
 
 
 def _rect_data(rect: Rect | None) -> dict | None:
     return {"left": rect.left, "top": rect.top, "right": rect.right, "bottom": rect.bottom} if rect else None
+
+
+def _save_jev_key(data: dict) -> None:
+    """Apply the Jev credential change: an explicit clear wins over a typed key."""
+    if "jev_api_key" not in data:
+        return
+    if data.get("clear_jev_key"):
+        delete_api_key()
+    elif str(data.get("jev_api_key", "")).strip():
+        save_api_key(str(data["jev_api_key"]).strip())
+
+
+def _model_profile(item: dict) -> ModelProfile:
+    """Validate one profile payload; every rejection names the offending field."""
+    profile_id = str(item.get("id") or uuid.uuid4()).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", profile_id):
+        raise ValueError(msg("error.profileId"))
+    base_url = str(item.get("base_url", "")).strip()
+    model = str(item.get("model", "")).strip()
+    if not base_url or not model:
+        raise ValueError(msg("error.profileFields"))
+    protocol = str(item.get("protocol", "openai-chat"))
+    if protocol not in SUPPORTED_PROTOCOLS:
+        raise ValueError(msg("error.profileProtocol"))
+    max_tokens = int(item["max_tokens"]) if item.get("max_tokens") not in (None, "") else None
+    if max_tokens is not None and not 1 <= max_tokens <= 131072:
+        raise ValueError(msg("error.tokens"))
+    return ModelProfile(
+        id=profile_id,
+        name=str(item.get("name") or model).strip()[:80],
+        base_url=base_url,
+        model=model,
+        max_tokens=max_tokens,
+        protocol=protocol,
+    )
+
+
+def _sync_model_key(profile: ModelProfile, item: dict, previous: dict[str, ModelProfile]) -> None:
+    """Store the typed key, or drop a saved key whose destination changed.
+
+    A stored key belongs to one base URL and protocol pair. Retargeting a
+    profile must not carry that key over to the new service.
+    """
+    key = str(item.get("api_key", "")).strip()
+    if key:
+        save_model_api_key(profile.id, key)
+    elif profile.id in previous and (
+        previous[profile.id].base_url.rstrip("/") != profile.base_url.rstrip("/")
+        or previous[profile.id].protocol != profile.protocol
+    ):
+        delete_model_api_key(profile.id)
+
+
+def _save_model_profiles(api, data: dict) -> tuple[list[ModelProfile], str]:
+    """Validate every profile, reconcile credentials, and pick the active id."""
+    previous = {p.id: p for p in api.settings.model_profiles}
+    profiles: list[ModelProfile] = []
+    seen: set[str] = set()
+    for item in data.get("profiles", []):
+        profile = _model_profile(item)
+        if profile.id in seen:
+            raise ValueError(msg("error.duplicateId"))
+        seen.add(profile.id)
+        profiles.append(profile)
+        _sync_model_key(profile, item, previous)
+    for profile_id in set(previous) - seen:
+        delete_model_api_key(profile_id)
+    active_id = str(data.get("active_model_id", ""))
+    if active_id not in seen:
+        active_id = profiles[0].id if profiles else ""
+    return profiles, active_id
+
+
+def _allowed_titles(value) -> list[str]:
+    if isinstance(value, str):
+        value = value.replace("，", ",").split(",")
+    return [str(title).strip() for title in value if str(title).strip()]
 
 
 class DesktopApi:
@@ -141,6 +219,9 @@ class DesktopApi:
             "profiles": [self._safe_profile(item) for item in self.settings.model_profiles],
             "active_model_id": self.settings.active_model_id,
             "provider_presets": preset_data(),
+            "limits": dict(LIMITS),
+            "reply_intents": list(REPLY_INTENT_IDS),
+            "rewrite_actions": list(REWRITE_ACTION_IDS),
             **self.get_selection_state(),
         }
 
@@ -194,66 +275,23 @@ class DesktopApi:
     @settings_lock
     def save_settings(self, payload: str | dict) -> dict:
         data = json.loads(payload) if isinstance(payload, str) else payload
-        if "jev_api_key" in data:
-            if data.get("clear_jev_key"):
-                delete_api_key()
-            elif str(data.get("jev_api_key", "")).strip():
-                save_api_key(str(data["jev_api_key"]).strip())
-        profiles = []
-        seen: set[str] = set()
-        old_profiles = {p.id: p for p in self.settings.model_profiles}
-        for item in data.get("profiles", []):
-            profile_id = str(item.get("id") or uuid.uuid4()).strip()
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", profile_id):
-                raise ValueError(msg("error.profileId"))
-            if profile_id in seen:
-                raise ValueError(msg("error.duplicateId"))
-            seen.add(profile_id)
-            base_url = str(item.get("base_url", "")).strip()
-            model = str(item.get("model", "")).strip()
-            if not base_url or not model:
-                raise ValueError(msg("error.profileFields"))
-            protocol = str(item.get("protocol", "openai-chat"))
-            if protocol not in SUPPORTED_PROTOCOLS:
-                raise ValueError(msg("error.profileProtocol"))
-            max_tokens = int(item["max_tokens"]) if item.get("max_tokens") else None
-            if max_tokens is not None and not 1 <= max_tokens <= 131072:
-                raise ValueError(msg("error.tokens"))
-            profiles.append(ModelProfile(
-                id=profile_id,
-                name=str(item.get("name") or model).strip()[:80],
-                base_url=base_url,
-                model=model,
-                max_tokens=max_tokens,
-                protocol=protocol,
-            ))
-            key = str(item.get("api_key", "")).strip()
-            if key:
-                save_model_api_key(profile_id, key)
-            elif profile_id in old_profiles and (
-                old_profiles[profile_id].base_url.rstrip("/") != base_url.rstrip("/")
-                or old_profiles[profile_id].protocol != protocol
-            ):
-                delete_model_api_key(profile_id)
-        removed = {p.id for p in self.settings.model_profiles} - seen
-        for profile_id in removed:
-            delete_model_api_key(profile_id)
-        active_id = str(data.get("active_model_id", ""))
-        if active_id not in seen:
-            active_id = profiles[0].id if profiles else ""
+        _save_jev_key(data)
+        profiles, active_id = _save_model_profiles(self, data)
         self.settings.model_profiles = profiles
         self.settings.active_model_id = active_id
         if profiles:
-            active = next((p for p in profiles if p.id == active_id), profiles[0])
-            self.settings.deepseek_model = active.model
-        self.settings.reply_preferences = validate_preferences(data.get("reply_preferences", self.settings.reply_preferences))
-        self.settings.relationship = str(data.get("relationship", self.settings.relationship)).strip()
-        titles = data.get("allowed_titles", [])
-        if isinstance(titles, str):
-            titles = titles.replace("，", ",").split(",")
-        self.settings.allowed_titles = [str(title).strip() for title in titles if str(title).strip()]
+            self.settings.deepseek_model = next((p for p in profiles if p.id == active_id), profiles[0]).model
+        self.settings.reply_preferences = validate_preferences(
+            data.get("reply_preferences", self.settings.reply_preferences))
+        self.settings.relationship = str(
+            data.get("relationship", self.settings.relationship)).strip()
+        self.settings.allowed_titles = _allowed_titles(data.get("allowed_titles", []))
         self.settings.save()
         return self.get_state()
+
+    # ------------------------------------------------------------------
+    # Calibration
+    # ------------------------------------------------------------------
 
     # ------------------------------------------------------------------
     # Calibration
@@ -391,13 +429,13 @@ class DesktopApi:
             context=payload.get("context"), intent=payload.get("intent", "general"), window=self.window)
 
     @bridge_errors
+    def preview_review(self, payload: dict) -> dict:
+        return self._analysis.preview_review(payload.get("review_id"), payload.get("messages"),
+                                             payload.get("context"))
+
+    @bridge_errors
     def discard_review(self, review_id: str) -> dict:
-        with self.progress.lock:
-            job = self._analysis._lookup(review_id)
-            if not job.review or self.progress.phase() not in {"idle", "error"}:
-                raise ValueError(msg("feature.taskInactive"))
-            self._analysis.invalidate()
-        return {"ok": True}
+        return self._analysis.discard_review(review_id)
 
     @bridge_errors
     def rewrite_reply(self, task_id: str, index: int, action: str, revision: int) -> dict:

@@ -86,6 +86,23 @@ MOCK_BRIDGE = r"""
     get_selection_state: async () => ({selection_mode: current.selection_mode ?? (current.chat_rect ? 'screen' : 'window'),
       selection_binding: current.selection_binding ?? {status: 'none'}, chat_rect: current.chat_rect, selection_revision: 0}),
     get_progress: async known => known === current.revision ? {revision: known} : clone(),
+    // The backend owns the prefix parser and the character budget, so the UI
+    // asks for draft statistics instead of computing them.
+    preview_review: async payload => {
+      record('preview_review', payload);
+      const messages = payload.messages.filter(m => m.text.trim()).map(m => m.text);
+      const context = payload.context || {};
+      const prior = context.prior_text ? context.prior_text.split(/\r?\n/).filter(Boolean) : [];
+      const all = [...prior, ...messages];
+      const limit = context.message_limit ?? null;
+      const selected = limit === null ? all : all.slice(-limit);
+      return {ok: true, context_stats: {
+        total_messages: all.length, used_messages: selected.length,
+        characters: selected.join('').length + (context.background || '').length,
+        message_limit: limit, omitted_messages: all.length - selected.length}};
+    },
+    submit_review: async payload => { record('submit_review', payload); return begin('text', payload); },
+    discard_review: async reviewId => { record('discard_review', reviewId); return {ok: true}; },
     analyze: async preferences => begin('desktop', preferences ?? null),
     analyze_text: async payload => begin('text', payload),
     cancel_analysis: async taskId => {

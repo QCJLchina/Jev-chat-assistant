@@ -42,7 +42,7 @@ def test_generate_three_suggestions_uses_jev_judgment(monkeypatch):
 
 def test_invalid_deepseek_key_has_readable_error(monkeypatch):
     error = urllib.error.HTTPError(
-        deepseek_client.CHAT_URL, 401, "Unauthorized", {}, io.BytesIO(b"{}")
+        deepseek_client.DEFAULT_API_BASE_URL, 401, "Unauthorized", {}, io.BytesIO(b"{}")
     )
     monkeypatch.setattr(
         deepseek_client.urllib.request,
@@ -51,13 +51,13 @@ def test_invalid_deepseek_key_has_readable_error(monkeypatch):
     )
 
     with pytest.raises(deepseek_client.DeepSeekError, match="密钥无效"):
-        deepseek_client._post("bad-key", {"messages": []})
+        deepseek_client._request_json("", "chat/completions", "bad-key", "openai-chat", body={"messages": []})
 
 
 def test_error_carries_http_status_as_data_not_localized_prose(monkeypatch):
     """The retry decision must not depend on text that changes with UI language."""
     error = urllib.error.HTTPError(
-        deepseek_client.CHAT_URL, 401, "Unauthorized", {}, io.BytesIO(b"{}")
+        deepseek_client.DEFAULT_API_BASE_URL, 401, "Unauthorized", {}, io.BytesIO(b"{}")
     )
     monkeypatch.setattr(
         deepseek_client.urllib.request,
@@ -65,7 +65,7 @@ def test_error_carries_http_status_as_data_not_localized_prose(monkeypatch):
         lambda *args, **kwargs: (_ for _ in ()).throw(error),
     )
     with pytest.raises(deepseek_client.DeepSeekError) as caught:
-        deepseek_client._post("bad-key", {"messages": []})
+        deepseek_client._request_json("", "chat/completions", "bad-key", "openai-chat", body={"messages": []})
     assert deepseek_client.error_status(caught.value) == 401
 
 

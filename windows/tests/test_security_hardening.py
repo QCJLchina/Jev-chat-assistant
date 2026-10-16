@@ -1,6 +1,7 @@
 """Security boundaries use synthetic data and never contact external services."""
 import io
 import json
+from pathlib import Path
 import urllib.error
 from types import SimpleNamespace
 
@@ -9,6 +10,9 @@ import pytest
 from jev_windows import deepseek_client, jev_api, i18n, update_service
 from jev_windows.review_limits import validate_draft
 from jev_windows.state import ProgressState
+from jev_windows.input_text import MAX_TEXT_LENGTH
+from jev_windows.review_limits import MAX_DRAFT_CHARACTERS, MAX_DRAFT_MESSAGES
+from jev_windows.state import LIMITS
 
 SECRET = "Bearer synthetic-secret /private/chat synthetic-chat"
 
@@ -68,12 +72,59 @@ def test_localized_error_keeps_its_message_while_unknown_stays_generic():
     assert SECRET not in str(progress.poll())
 
 
-@pytest.mark.parametrize("client", [jev_api, deepseek_client])
-def test_network_error_is_fixed_message(monkeypatch, client):
-    monkeypatch.setattr(client.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(urllib.error.URLError(SECRET)))
+def test_bridge_publishes_the_authoritative_input_budgets():
+    """The UI must read these from the bridge instead of keeping its own copy."""
+    assert LIMITS == {"text": MAX_TEXT_LENGTH,
+                       "draft_messages": MAX_DRAFT_MESSAGES,
+                       "draft_characters": MAX_DRAFT_CHARACTERS}
+    assert ProgressState("en").poll()["limits"] == LIMITS
+    # A caller mutating the published dict must not poison later reads.
+    published = ProgressState("en").poll()
+    published["limits"]["text"] = 1
+    assert ProgressState("en").poll()["limits"] == LIMITS
+
+
+FRONTEND_SRC = Path(__file__).resolve().parents[1] / "frontend" / "src"
+# The only place a frontend budget literal may appear is the fallback object,
+# and those values must stay equal to what the backend enforces.
+BUDGET_ALLOWED = {"contextOptions.ts": {"20_000": LIMITS["text"], "200_000": LIMITS["draft_characters"]}}
+BUDGET_LITERALS = ("20000", "200000", "20_000", "200_000")
+
+
+def test_only_the_fallback_object_declares_frontend_budgets():
+    """A budget literal anywhere else in the UI is a second, drifting copy."""
+    for path in sorted([*FRONTEND_SRC.rglob("*.ts"), *FRONTEND_SRC.rglob("*.vue")]):
+        allowed = BUDGET_ALLOWED.get(path.name, {})
+        source = path.read_text(encoding="utf-8")
+        found = {literal: source.count(literal) for literal in BUDGET_LITERALS if literal in source}
+        if path.name == "contextOptions.ts":
+            # 20_000 legitimately appears twice: text and draft_messages share it.
+            expected = {"20_000": allowed["20_000"] == LIMITS["draft_messages"] and 2 or 1,
+                        "200_000": 1}
+            assert found == expected, found
+            continue
+        assert not found, f"{path.name} re-declares backend budgets {found}"
+
+
+def test_frontend_fallbacks_match_the_backend_budgets():
+    source = (FRONTEND_SRC / "contextOptions.ts").read_text(encoding="utf-8")
+    for label, value in (("text", LIMITS["text"]), ("draft_messages", LIMITS["draft_messages"]),
+                         ("draft_characters", LIMITS["draft_characters"])):
+        assert f"{label}: {value:,}".replace(",", "_") in source, label
+
+
+def test_jev_network_error_is_fixed_message(monkeypatch):
+    monkeypatch.setattr(jev_api.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(urllib.error.URLError(SECRET)))
     monkeypatch.setattr(jev_api, "_retry_wait", lambda *a: None)
     with pytest.raises(RuntimeError) as caught:
-        client._post("test-key", {})
+        jev_api._post("test-key", {})
+    assert SECRET not in str(i18n.describe(caught.value))
+
+
+def test_model_network_error_is_fixed_message(monkeypatch):
+    monkeypatch.setattr(deepseek_client.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(urllib.error.URLError(SECRET)))
+    with pytest.raises(RuntimeError) as caught:
+        deepseek_client._request_json("", "chat/completions", "test-key", "openai-chat", body={})
     assert SECRET not in str(i18n.describe(caught.value))
 
 

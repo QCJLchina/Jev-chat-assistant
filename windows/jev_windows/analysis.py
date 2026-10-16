@@ -1,23 +1,37 @@
-"""The analyze workflow: capture -> safety -> judge -> generate -> rank.
+"""Desktop capture, plus the model seams the controller drives through here.
 
-Extracted from the desktop bridge so the multi-step orchestration is readable on
-its own and can be exercised without pywebview.
+Orchestration lives in :mod:`jev_windows.task_controller`, which imports this
+module as ``workflow`` and resolves ``workflow.judge`` /
+``workflow.generate_suggestions`` / ``workflow.recommend_replies`` at call
+time. The desktop smoke tests patch those attributes on this module, so the
+re-exports below are a live seam and must stay.
+
+What this module owns is the one thing the workflow needs from the screen:
+grab the chat text with the assistant hidden so OCR cannot read itself, and
+hand back a raw snapshot that still carries every recognized line.
 """
 from __future__ import annotations
 
-import threading
-
 from .capture import capture_desktop_chat
-from .config import AppConfig, load_api_key, load_model_api_key
-from .deepseek_client import generate_suggestions, is_local_base_url
-from .i18n import msg, translate
-from .jev_api import judge, recommend_replies
+from .i18n import msg
 from .models import Analysis, Rect
-from .safety import assert_safe_chat
 from .state import ProgressState
+from .config import AppConfig
+from .deepseek_client import generate_suggestions
+from .jev_api import judge, recommend_replies
 from .windows_api import screenshot, window_title_at, physical_window_coordinates, NativeWindowError
 from .window_binding import BindingError
 from .workflow import capture_without_overlay
+
+
+__all__ = [
+    "AnalysisService",
+    "analysis_data",
+    "capture_desktop_chat",
+    "generate_suggestions",
+    "judge",
+    "recommend_replies",
+]
 
 
 def analysis_data(analysis: Analysis | None) -> dict | None:
@@ -35,7 +49,7 @@ def analysis_data(analysis: Analysis | None) -> dict | None:
 
 
 class AnalysisService:
-    """Runs one analysis pass on a worker thread and reports through ProgressState."""
+    """Captures one desktop chat snapshot and reports progress while it does."""
 
     def __init__(self, settings: AppConfig, progress: ProgressState, window_for_hiding=None, binding_service=None):
         self.settings = settings
@@ -83,68 +97,3 @@ class AnalysisService:
             return frame
 
         return capture_desktop_chat(area, capture_frame)
-
-    def run(self, locale: str) -> None:
-        """Execute the full workflow; any failure lands in the progress error field."""
-        try:
-            snapshot = self.capture(self.settings.chat_rect)
-            assert_safe_chat(snapshot.raw_text)
-            title = snapshot.title or translate("capture.desktopTitle", locale)
-            if self.settings.allowed_titles and not any(item in snapshot.title for item in self.settings.allowed_titles):
-                raise RuntimeError(msg("error.allowlist", name=title))
-            self.progress.update(
-                phase="judging",
-                status=msg("status.judging", count=len(snapshot.messages)),
-                preview=[{"side": m.side, "text": m.text} for m in snapshot.messages[-8:]],
-            )
-            analysis = judge(snapshot, self.settings.relationship, load_api_key())
-            self.progress.update(
-                phase="generating" if self._active_profile() else "idle",
-                status=msg("status.generating") if self._active_profile() else msg("status.judged"),
-                analysis=analysis_data(analysis),
-            )
-            self._maybe_suggest(snapshot, analysis)
-        except Exception as exc:
-            self.progress.update(phase="error", status=exc, error=exc)
-
-    def _active_profile(self):
-        profile = next(
-            (p for p in self.settings.model_profiles if p.id == self.settings.active_model_id), None,
-        )
-        return profile if profile and (is_local_base_url(profile.base_url) or load_model_api_key(profile.id)) else None
-
-    def _maybe_suggest(self, snapshot, analysis) -> None:
-        profile = self._active_profile()
-        if not profile:
-            return
-        replies = generate_suggestions(
-            snapshot, self.settings.relationship, analysis, load_model_api_key(profile.id),
-            profile.model, profile.base_url, profile.max_tokens, profile.protocol,
-        )
-        self.progress.update(phase="ranking", status=msg("status.ranking"))
-        try:
-            suggestions = recommend_replies(snapshot, self.settings.relationship, replies, load_api_key())
-            status = msg("status.complete")
-        except Exception as rank_error:
-            suggestions = [
-                {"text": reply, "probability": None, "confidence": None, "recommended": False}
-                for reply in replies
-            ]
-            status = msg("status.rankFailed", detail=rank_error)
-        self.progress.update(phase="idle", status=status, suggestions=suggestions)
-
-
-def start_analysis(settings: AppConfig, progress: ProgressState, locale: str, window=None) -> None:
-    """Validate preconditions and spawn the worker. Raises ValueError when blocked."""
-    if progress.phase() not in {"idle", "error"}:
-        raise ValueError(msg("error.busy"))
-    if not settings.chat_rect:
-        raise ValueError(msg("error.selectFirst"))
-    if not load_api_key():
-        raise ValueError(msg("error.jevKey"))
-    progress.update(
-        phase="capturing", status=msg("status.capturing"),
-        error="", analysis=None, suggestions=[],
-    )
-    service = AnalysisService(settings, progress, window)
-    threading.Thread(target=service.run, args=(locale,), daemon=True).start()

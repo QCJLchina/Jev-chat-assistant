@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) | [English](README.en.md) | [Français](README.fr.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-**Version : v1.4.0**
+**Version : v1.4.2**
 
 ## Nouveautés v1.4.0
 
@@ -74,7 +74,7 @@ Résultat : `dist\Jev对话助手\Jev对话助手.exe`. PyInstaller regroupe les
 
 L'application peut récupérer ses mises à jour elle-même. Quelques secondes après le lancement, elle vérifie silencieusement les GitHub Releases ; lorsqu'une nouvelle version existe, une bannière apparaît en haut de la page d'accueil, et vous pouvez aussi vérifier manuellement dans « Version et mises à jour » des paramètres. Cette vérification interroge uniquement `api.github.com` pour connaître le numéro de la dernière version — aucun contenu de conversation n'est envoyé.
 
-Après confirmation, l'application télécharge l'archive en arrière-plan (avec progression et annulation), vérifie son SHA256 (activé lorsque la publication inclut un `SHA256SUMS.txt` ; sinon repli sur un contrôle de taille) et l'extrait dans un dossier temporaire. En cliquant sur « Redémarrer et installer », le programme principal se ferme ; l'assistant `update_helper.exe` remplace atomiquement le répertoire d'installation et redémarre la nouvelle version. En cas d'échec, un retour à l'ancienne version est effectué. Les réglages et données sont dans `%APPDATA%` et ne sont pas affectés par la mise à jour.
+Après confirmation, l'application télécharge l'archive en arrière-plan (avec progression et annulation), vérifie son empreinte SHA-256 et l'extrait dans un dossier temporaire. La publication doit fournir une empreinte SHA-256 valide : sans elle, le téléchargement et l'installation sont désactivés et l'application l'indique. En cliquant sur « Redémarrer et installer », le programme principal se ferme ; l'assistant `update_helper.exe` remplace atomiquement le répertoire d'installation et redémarre la nouvelle version. En cas d'échec, un retour à l'ancienne version est effectué. Les réglages et données sont dans `%APPDATA%` et ne sont pas affectés par la mise à jour.
 
 ## Confidentialité
 

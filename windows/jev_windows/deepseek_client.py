@@ -15,7 +15,6 @@ from .reply_intent import intent_prompt
 from .safety import assert_safe_chat
 
 
-CHAT_URL = "https://api.deepseek.com/chat/completions"
 DEFAULT_API_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_PROTOCOL = "openai-chat"
@@ -125,16 +124,6 @@ def _request_json(
 def error_status(error: Exception) -> int | None:
     """Return the HTTP status carried by a model-service error, if any."""
     return getattr(error, "status", None)
-
-
-def _post(
-    key: str,
-    body: dict,
-    timeout: float = 35,
-    base_url: str = DEFAULT_API_BASE_URL,
-) -> dict:
-    """Backward-compatible OpenAI Chat request helper."""
-    return _request_json(base_url, "chat/completions", key, "openai-chat", body=body, timeout=timeout)
 
 
 def list_models(base_url: str, key: str = "", timeout: float = 12, protocol: str = DEFAULT_PROTOCOL) -> list[str]:
@@ -282,17 +271,23 @@ def generate_suggestions(
     return replies
 
 
+REWRITE_INSTRUCTIONS = {
+    "shorter": "Make this reply shorter while preserving its meaning.",
+    "natural": "Make this reply more natural and conversational.",
+    "gentle": "Make this reply more tactful and considerate.",
+}
+
+# Single declaration of the ids; the bridge publishes this list so the UI never
+# keeps a second copy that can drift from what the backend accepts.
+REWRITE_ACTION_IDS = tuple(REWRITE_INSTRUCTIONS)
+
+
 def rewrite_reply(snapshot, relationship, analysis, reply, action, key,
                   model=DEFAULT_MODEL, base_url=DEFAULT_API_BASE_URL,
                   max_tokens=None, protocol=DEFAULT_PROTOCOL, *,
                   preferences=None, intent="general", cancel_event=None):
     """Generate exactly one replacement using the frozen task context."""
-    instructions = {
-        "shorter": "Make this reply shorter while preserving its meaning.",
-        "natural": "Make this reply more natural and conversational.",
-        "gentle": "Make this reply more tactful and considerate.",
-    }
-    if action not in instructions or protocol not in SUPPORTED_PROTOCOLS:
+    if action not in REWRITE_INSTRUCTIONS or protocol not in SUPPORTED_PROTOCOLS:
         raise ValueError(msg("review.invalidAction"))
     assert_safe_chat(reply)
     resolved = resolve_preferences(preferences)
@@ -300,7 +295,7 @@ def rewrite_reply(snapshot, relationship, analysis, reply, action, key,
         "Provide exactly three distinct suggestions.", "Rewrite exactly one reply.").replace(
         'Output only JSON: {"replies":["...","...","..."]}.',
         'Output only JSON: {"reply":"..."}.')
-    system += " " + intent_prompt(intent) + " " + instructions[action]
+    system += " " + intent_prompt(intent) + " " + REWRITE_INSTRUCTIONS[action]
     system += " Preserve the original meaning. Add no unsupported facts or promises."
     user = json.dumps({"relationship": relationship, "judgment": vars(analysis),
                        "messages": [vars(message) for message in snapshot.messages],

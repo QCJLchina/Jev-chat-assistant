@@ -351,17 +351,3 @@ class WindowBindingService:
                 return old.identity == new.identity
             except BindingError:
                 return False
-
-    def clear(self, descriptor: dict | None = None) -> None:
-        """Forget one descriptor, or all runtime handles/candidate IDs if None."""
-        with self._lock:
-            if descriptor is None:
-                self._bindings.clear()
-                self._candidates.clear()
-                return
-            try:
-                _, fingerprint = _descriptor(descriptor)
-            except BindingError:
-                return
-            self._bindings.pop(fingerprint, None)
-            self._expire_candidates(fingerprint)

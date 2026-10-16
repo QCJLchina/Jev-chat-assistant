@@ -44,14 +44,3 @@ def default_profiles():
     return [ModelProfile(id=p.id, name=p.name, base_url=p.base_url,
                          model=p.default_model, protocol=p.protocol)
             for p in PROVIDER_PRESETS]
-
-
-def match_preset(base_url: str, protocol: str) -> str | None:
-    def normalize(value):
-        value = value.strip().rstrip("/")
-        for suffix in ("/chat/completions", "/responses", "/messages", "/models"):
-            if value.endswith(suffix):
-                return value[:-len(suffix)]
-        return value
-    return next((p.id for p in PROVIDER_PRESETS
-                 if p.protocol == protocol and normalize(p.base_url) == normalize(base_url)), None)
