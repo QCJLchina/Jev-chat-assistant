@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) | [English](README.en.md) | [Français](README.fr.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-**Версия: v1.4.2**
+**Версия: v1.4.3**
 
 ## Новые функции v1.4.0
 

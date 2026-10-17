@@ -137,6 +137,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '更新进度与异步锁回归失败' }
             python windows/tests/ui_context_binding_smoke.py --report-dir context-binding-smoke-report
             if ($LASTEXITCODE -ne 0) { throw '完整上下文与窗口绑定界面测试失败' }
+            python windows/tests/ui_experience_smoke.py --url http://127.0.0.1:4173 --report-dir experience-smoke-report
+            if ($LASTEXITCODE -ne 0) { throw '新会话与体验优化界面测试失败' }
             python windows/tests/ui_localization_smoke.py
             if ($LASTEXITCODE -ne 0) { throw '六语言界面回归失败' }
           }

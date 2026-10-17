@@ -434,6 +434,18 @@ class DesktopApi:
                                              payload.get("context"))
 
     @bridge_errors
+    def get_review_preview(self, review_id: str, message_id: str) -> dict:
+        return self._analysis.review_preview(review_id, message_id)
+
+    @bridge_errors
+    def reset_session(self) -> dict:
+        with self.progress.lock:
+            if self.progress.phase() in {"calibrating", "updating", "updateReady"}:
+                raise ValueError(msg("error.busy"))
+            self._analysis.invalidate()
+            return {"ok": True, **self.progress.poll(-1)}
+
+    @bridge_errors
     def discard_review(self, review_id: str) -> dict:
         return self._analysis.discard_review(review_id)
 
@@ -567,6 +579,8 @@ def main() -> None:
         webview.start(gui="edgechromium", debug=False)
     except Exception as exc:
         show_startup_error(api.resolved_language, translate("error.webview", api.resolved_language))
+    finally:
+        api._analysis.invalidate()
 
 
 if __name__ == "__main__":

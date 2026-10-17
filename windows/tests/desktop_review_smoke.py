@@ -178,6 +178,17 @@ def main():
             assert state()["suggestions"][0]["text"] == "Fixture first"
             result["capture_edit_intent_rewrite_retry_undo_rank_cancel"] = "passed"
 
+            # Reset through real WebView2 bridge, preserving capture configuration.
+            previous_selection = page.evaluate("window.pywebview.api.get_selection_state()")
+            click("New conversation")
+            expect(page.locator(".session-confirm")).to_be_visible()
+            page.locator(".session-confirm").get_by_role("button", name="New conversation", exact=True).click()
+            helpers.wait_for(lambda: state()["task_id"] is None)
+            assert state()["suggestions"] == [] and state()["review_messages"] == []
+            assert page.evaluate("window.pywebview.api.get_selection_state()") == previous_selection
+            expect(page.locator("#reply-intent")).to_have_value("general")
+            result["new_session_real_bridge"] = "passed"
+
             click("Paste text")
             page.locator("#analysis-text").fill("me: Hello\nother: Good morning")
             page.locator(".analyze-button").click()

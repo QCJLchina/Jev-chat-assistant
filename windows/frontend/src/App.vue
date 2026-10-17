@@ -45,6 +45,9 @@ const inputSource = ref<'desktop' | 'text'>('desktop')
 const replyIntent = ref<ReplyIntent>('general')
 const reviewMessages = ref<ReviewMessage[]>([])
 const reviewOriginal = ref<ReviewMessage[]>([])
+const reviewPreviewImage = ref('')
+const showReviewOcrExtras = computed(() => state.input_source === 'desktop' || inputSource.value === 'desktop')
+const sessionConfirm = ref(false)
 const textInput = ref('')
 const context = ref<AnalysisContext>({ ...defaultContext })
 const topmost = ref(true)
@@ -89,6 +92,16 @@ const stageLabels = computed<Record<RetryStage, string>>(() => ({
   generate: t('feature.stageGenerate'), rank: t('feature.stageRank'),
   rewrite: t('review.stageRewrite'),
 }))
+const timingLabels = computed<Record<string, string>>(() => ({
+  capturing: t('feature.stageCapture'), recognizing: t('status.recognizing'),
+  judging: t('feature.stageJudge'), generating: t('feature.stageGenerate'),
+  ranking: t('feature.stageRank'), rewriting: t('review.stageRewrite'),
+}))
+const retryExplanation = computed(() => {
+  const stage = state.failed_stage
+  if (!stage) return ''
+  return t(`experience.retry.${stage}`)
+})
 
 // --- busy lock -------------------------------------------------------------
 
@@ -111,6 +124,8 @@ const calibrationBusy = computed(() => lockReasons.value.has('calibration'))
 const activeModelBusy = computed(() => lockReasons.value.has('active-model'))
 const bindingBusy = computed(() => lockReasons.value.has('binding'))
 const busy = computed(() => lockReasons.value.has('settings'))
+const sessionBusy = computed(() => lockReasons.value.has('session'))
+const canResetSession = computed(() => !operationsLocked.value && !analysisRunning.value && state.phase !== 'calibrating')
 const languageBusy = ref(false)
 const visibilityBusy = ref(false)
 
@@ -134,6 +149,9 @@ function clearContextSupplements() {
   context.value = { ...context.value, prior_text: '', background: '' }
 }
 function clearAnalysisState() {
+  state.stage_timings = {}
+  state.active_stage = null
+  state.active_stage_elapsed_ms = 0
   state.review_id = null
   state.review_messages = []
   draftStatsToken++
@@ -201,6 +219,7 @@ async function refreshDraftStats(immediate = false) {
 }
 
 watch(() => state.review_id, () => {
+  reviewPreviewImage.value = ''
   reviewOriginal.value = (state.review_messages ?? []).map(m => ({ ...m }))
   reviewMessages.value = reviewOriginal.value.map(m => ({ ...m }))
   draftStatsToken++
@@ -213,6 +232,43 @@ const canSubmitReview = computed(() => !!state.review_id && !operationsLocked.va
   && draftStatsCurrent.value && draftStatsWithinLimit.value)
 const retryStages = computed(() => (['capture', 'judge', 'generate', 'rank', 'rewrite'] as RetryStage[])
   .filter(stage => state.retryable_stages.includes(stage) && (stage !== 'capture' || (state.input_source === 'desktop' && desktopReady.value))))
+
+function requestNewSession() {
+  if (!canResetSession.value) return
+  if (textInput.value || context.value.prior_text || context.value.background || state.task_id || state.review_id || state.suggestions.length || state.analysis) {
+    sessionConfirm.value = true
+  } else {
+    void resetSession()
+  }
+}
+
+async function resetSession() {
+  if (!canResetSession.value || !bridge()?.reset_session) return
+  await withLock('session', async () => {
+    try {
+      const result = checked(await bridge()!.reset_session())
+      sync.applyProgress(result)
+      textInput.value = ''
+      context.value = { ...defaultContext }
+      reviewMessages.value = []
+      reviewOriginal.value = []
+      temporaryOverrides.value = {}
+      temporaryEnabled.value = false
+      replyIntent.value = 'general'
+      sessionConfirm.value = false
+      reviewPreviewImage.value = ''
+    } catch (error) { notify(errorMessage(error), true) }
+  })
+}
+
+async function loadReviewPreview(messageId: string) {
+  if (!state.review_id || !bridge()?.get_review_preview) return
+  try {
+    const result = checked(await bridge()!.get_review_preview(state.review_id, messageId))
+    reviewPreviewImage.value = result.image ?? ''
+    if (!result.image) notify(t('review.previewUnavailable'), true)
+  } catch (error) { notify(errorMessage(error), true) }
+}
 
 // --- settings, language, module visibility --------------------------------
 
@@ -397,6 +453,7 @@ async function discardReview() {
   if (reviewDirty.value && !window.confirm(t('review.replaceConfirm'))) return false
   try {
     checked(await bridge()!.discard_review(state.review_id))
+    reviewPreviewImage.value = ''
     await sync.refreshAnalysisProgress()
     return true
   } catch (error) { notify(errorMessage(error), true); return false }
@@ -583,9 +640,25 @@ onBeforeUnmount(() => {
         <ContextOptions v-model="context" :disabled="operationsLocked" :limit="textLimit" :stats="draftStats ?? state.context_stats" />
       </section>
 
+      <section class="surface session-panel" style="padding: 16px">
+        <button class="button button-outline" :disabled="!canResetSession || !bridge()" @click="requestNewSession">{{ t('session.new') }}</button>
+        <p class="field-hint">{{ t('session.hint') }}</p>
+        <div v-if="sessionConfirm" role="alert" class="session-confirm">
+          <p>{{ t('session.confirm') }}</p>
+          <button class="button button-primary" :disabled="!canResetSession" @click="resetSession">{{ t('session.new') }}</button>
+          <button class="button button-outline" :disabled="sessionBusy" @click="sessionConfirm = false">{{ t('common.cancel') }}</button>
+        </div>
+      </section>
+
       <section v-if="state.review_id" class="surface review-panel">
         <h2>{{ t('review.title') }}</h2><p class="field-hint">{{ t('review.help') }}</p>
-        <MessageReview v-model="reviewMessages" :disabled="operationsLocked" />
+        <div class="context-summary" style="overflow-wrap: anywhere">
+          <p>{{ t('session.prior', { count: unicodeLength(context.prior_text) }) }}</p>
+          <p>{{ t('context.background') }}: {{ context.background || t('session.none') }}</p>
+          <p v-if="draftStats">{{ t('context.appliedLimit', { limit: draftStats.message_limit ?? t('context.all') }) }} · {{ t('context.usedMessages', { count: draftStats.used_messages }) }} · {{ t('context.omittedMessages', { count: draftStats.omitted_messages }) }}</p>
+        </div>
+        <MessageReview v-model="reviewMessages" :disabled="operationsLocked" :show-ocr-extras="showReviewOcrExtras" @preview="loadReviewPreview" />
+        <figure v-if="reviewPreviewImage" class="review-preview"><img :src="reviewPreviewImage" :alt="t('review.preview')" /><figcaption class="field-hint">{{ t('review.previewCaption') }}</figcaption></figure>
         <p v-if="!reviewMessages.some(m => m.text.trim())" class="text-input-error" role="alert">{{ t('review.empty') }}</p>
         <p v-if="draftStats && !draftStatsWithinLimit" class="text-input-error" role="alert">{{ t('context.tooLong', { limit: textLimit }) }}</p>
         <p v-if="state.review_id && !draftCapacityOk" class="text-input-error" role="alert">{{ t('review.capacityExceeded') }}</p>
@@ -611,6 +684,11 @@ onBeforeUnmount(() => {
         <section class="surface analysis-card">
           <div class="section-heading"><div class="heading-icon blue"><Sparkles :size="17" /></div><div><h2>{{ t('analysis.title') }}</h2><p>{{ t(inputSource === 'text' ? 'feature.textAnalysisHelp' : 'analysis.help') }}</p></div></div>
           <div class="status-line" :class="statusTone"><span class="status-dot"><LoaderCircle v-if="state.phase !== 'idle' && state.phase !== 'error'" :size="15" class="spin" /><span v-else></span></span><span>{{ display(state.status_message ?? state.status) }}</span></div>
+          <div class="stage-timings" style="display:flex; flex-wrap:wrap; gap:8px; margin:12px 0" aria-live="off">
+            <span v-for="(elapsed, phase) in state.stage_timings" :key="phase">{{ timingLabels[phase] ?? phase }}: {{ (elapsed / 1000).toFixed(1) }} {{ t('experience.seconds') }}</span>
+            <span v-if="state.active_stage">{{ t('experience.activeStage', { stage: timingLabels[state.active_stage] ?? state.active_stage, seconds: ((state.active_stage_elapsed_ms ?? 0) / 1000).toFixed(1) }) }}</span>
+          </div>
+          <p v-if="state.phase === 'ranking' && state.suggestions.length" class="field-hint ranking-hint">{{ t('experience.unranked') }}</p>
           <button class="button button-primary analyze-button" :disabled="!canAnalyze" @click="analyze"><Sparkles :size="17" />{{ analysisRunning || analysisBusy ? t('analysis.busy') : t(inputSource === 'text' ? 'review.parse' : 'review.capture') }}<ArrowRight v-if="!analysisRunning && !analysisBusy" :size="17" /></button>
           <div v-if="state.input_source" class="analysis-task-meta">
             <span>{{ t('feature.taskSource', { source: state.input_source === 'text' ? t('feature.inputText') : t('feature.inputDesktop') }) }}</span>
@@ -619,6 +697,7 @@ onBeforeUnmount(() => {
           <button v-if="analysisRunning && state.task_id" class="button button-outline cancel-analysis" :disabled="cancelBusy || analysisBusy" @click="cancelAnalysis"><X :size="15" />{{ cancelBusy ? t('feature.cancelling') : t('feature.cancelAnalysis') }}</button>
           <div v-if="!analysisRunning && (state.failed_stage || state.error || state.error_message || retryStages.length)" class="analysis-recovery" role="status">
             <p v-if="state.failed_stage">{{ t('feature.failedStage', { stage: stageLabels[state.failed_stage] ?? state.failed_stage }) }}</p>
+            <p v-if="retryExplanation">{{ retryExplanation }}</p>
             <p v-if="state.error || state.error_message" class="analysis-error">{{ display(state.error_message ?? state.error) }}</p>
             <div v-if="state.task_id" class="retry-actions"><button v-for="stage in retryStages" :key="stage" class="button button-outline" :disabled="operationsLocked" @click="retryAnalysis(stage)"><RefreshCw :size="14" />{{ t('feature.retryStage', { stage: stageLabels[stage] }) }}</button></div>
           </div>
@@ -698,7 +777,7 @@ onBeforeUnmount(() => {
         <fieldset class="settings-content settings-fields" :disabled="operationsLocked">
           <section class="surface settings-panel">
             <div class="panel-heading"><div class="heading-icon blue"><ShieldCheck :size="17" /></div><div><h2>{{ t('settings.service') }}</h2><p>{{ t('settings.serviceHelp') }}</p></div><span class="required-tag">{{ t('settings.independent') }}</span></div>
-          <label class="field-label" for="jev-key">Jev / TypeSafe API Key</label><div class="input-with-icon"><KeyRound :size="16" /><input id="jev-key" v-model="jevKey" :type="jevKeyVisible ? 'text' : 'password'" autocomplete="new-password" :placeholder="state.jev_key_configured ? t('key.savedHint') : t('key.jevPlaceholder')" /><button class="field-icon-button" :aria-label="jevKeyVisible ? t('key.hide') : t('key.show')" @click="jevKeyVisible = !jevKeyVisible"><EyeOff v-if="jevKeyVisible" :size="16" /><Eye v-else :size="16" /></button></div>
+            <label class="field-label" for="jev-key">Jev / TypeSafe API Key</label><div class="input-with-icon"><KeyRound :size="16" /><input id="jev-key" v-model="jevKey" :type="jevKeyVisible ? 'text' : 'password'" autocomplete="new-password" :placeholder="state.jev_key_configured ? t('key.savedHint') : t('key.jevPlaceholder')" /><button class="field-icon-button" :aria-label="jevKeyVisible ? t('key.hide') : t('key.show')" @click="jevKeyVisible = !jevKeyVisible"><EyeOff v-if="jevKeyVisible" :size="16" /><Eye v-else :size="16" /></button></div>
             <div class="field-hint"><span><span class="online-dot"></span>{{ state.jev_key_configured && !clearJevKey ? t('key.local') : t('key.jevOnly') }}</span><button v-if="state.jev_key_configured" class="danger-link" @click="clearJevKey = !clearJevKey">{{ clearJevKey ? t('key.undo') : t('key.clear') }}</button></div>
           </section>
 
@@ -715,7 +794,7 @@ onBeforeUnmount(() => {
             <ReplyPreferencesFields v-model="state.reply_preferences" id-prefix="default" :disabled="operationsLocked" />
             <p class="field-hint">{{ t('feature.defaultPreferencesHint') }}</p>
             <label class="field-label" for="relationship">{{ t('settings.relationship') }}</label><textarea id="relationship" v-model="state.relationship" rows="3" :placeholder="t('settings.relationshipHint')"></textarea>
-            <label class="field-label spaced" for="allowed-titles">{{ t('settings.allowlist') }}</label><input id="allowed-titles" class="plain-input" :value="state.allowed_titles.join('，')" :placeholder="t('settings.allowlistHint')" @input="state.allowed_titles = ($event.target as HTMLInputElement).value.replaceAll(',', '，').split('，').map(item => item.trim()).filter(Boolean)" />
+            <label class="field-label spaced" for="allowed-titles">{{ t('settings.allowlist') }}</label><input id="allowed-titles" class="plain-input" :value="state.allowed_titles.join('、')" :placeholder="t('settings.allowlistHint')" @input="state.allowed_titles = ($event.target as HTMLInputElement).value.replaceAll(',', '、').split('、').map(item => item.trim()).filter(Boolean)" />
             <div class="field-hint">{{ t('settings.allowlistHelp') }}</div>
           </section>
 

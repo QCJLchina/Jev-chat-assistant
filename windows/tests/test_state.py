@@ -1,4 +1,5 @@
 import threading
+import time
 
 import pytest
 
@@ -11,7 +12,9 @@ def test_poll_returns_only_revision_when_nothing_changed():
     first = progress.poll()
     assert first["revision"] == 0
     assert first["phase"] == "idle"
-    assert progress.poll(first["revision"]) == {"revision": 0}
+    unchanged = progress.poll(first["revision"])
+    assert unchanged["revision"] == 0
+    assert unchanged["stage_timings"] == {}
 
 
 def test_update_bumps_revision_and_keeps_messages_translatable():
@@ -74,6 +77,40 @@ def test_concurrent_updates_do_not_lose_revisions():
     for thread in threads:
         thread.join()
     assert progress.revision() == 400
+
+
+def test_phase_timing_accumulates_and_freezes_on_idle():
+    progress = ProgressState("en")
+    progress.update(phase="capturing")
+    progress.update(phase="recognizing")
+    progress.update(phase="idle")
+    current = progress.poll()
+    assert "capturing" in current["stage_timings"]
+    assert "recognizing" in current["stage_timings"]
+    assert current["active_stage"] is None
+
+
+def test_poll_with_revision_change_preserves_live_timing():
+    progress = ProgressState("en")
+    progress.update(phase="recognizing")
+    time.sleep(0.02)
+    state = progress.poll(-1)
+    assert state["active_stage"] == "recognizing"
+    assert state["active_stage_elapsed_ms"] >= 15
+
+
+def test_reset_stage_timings_multiple_stages():
+    progress = ProgressState("en")
+    progress.update(phase="capturing")
+    progress.update(phase="recognizing")
+    progress.update(phase="judging")
+    progress.update(phase="idle")
+    timings = progress.poll()["stage_timings"]
+    assert "capturing" in timings and "recognizing" in timings and "judging" in timings
+    progress.reset_stage_timings(clear_stages=("capturing", "recognizing"))
+    updated = progress.poll()["stage_timings"]
+    assert "capturing" not in updated and "recognizing" not in updated
+    assert "judging" in updated
 
 
 def test_render_failure_free_when_no_message_present():

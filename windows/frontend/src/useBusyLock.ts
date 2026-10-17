@@ -11,7 +11,7 @@ import { computed, ref } from 'vue'
 export type LockReason =
   | 'binding' | 'analysis' | 'calibration' | 'calibrating' | 'analysis-request'
   | 'cancel' | 'active-model' | 'settings' | 'language' | 'visibility'
-  | 'update-download' | 'update-check' | 'update-apply'
+  | 'update-download' | 'update-check' | 'update-apply' | 'session'
 
 export function useBusyLock(extraReasons: () => string[]) {
   const reasons = ref<Set<LockReason>>(new Set())

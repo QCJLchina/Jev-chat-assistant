@@ -81,6 +81,8 @@ def _post(key: str, body: dict, timeout: float = 20, *, cancel_event: Event | No
             if attempt == 0:
                 _retry_wait(cancel_event)
                 continue
+    if isinstance(last_error, (TimeoutError, socket.timeout)) or isinstance(getattr(last_error, "reason", None), (TimeoutError, socket.timeout)):
+        raise JevApiError(msg("error.jevTimeout")) from None
     raise JevApiError(msg("error.jevConnect")) from None
 
 

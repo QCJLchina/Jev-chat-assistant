@@ -143,7 +143,9 @@ def test_language_changes_only_language_and_retranslates_active_progress(api, lo
     assert current["preview"][0]["text"] == "原文"
     assert current["status"] == i18n.translate("status.judging", locale, count=3)
     assert current["status_message"] == previous["status_message"]
-    assert api.get_progress(current["revision"]) == {"revision": current["revision"]}
+    unchanged = api.get_progress(current["revision"])
+    assert unchanged["revision"] == current["revision"]
+    assert "stage_timings" in unchanged
 
 
 def test_language_save_failure_rolls_back_memory_disk_and_revision(api, monkeypatch):

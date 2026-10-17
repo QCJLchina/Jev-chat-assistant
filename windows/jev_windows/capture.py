@@ -3,6 +3,8 @@ from __future__ import annotations
 from .i18n import msg
 
 import re
+import math
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -38,6 +40,7 @@ EDGE_ALIGNMENT_RATIO = 0.08
 class TextBox:
     text: str
     rect: Rect
+    confidence: float | None = None
 
 
 def _clean_text(text: str) -> str:
@@ -64,11 +67,19 @@ def _ocr_boxes(area: Rect, image: object | None = None) -> list[TextBox]:
             continue
         xs = [int(point[0]) + area.left for point in polygon]
         ys = [int(point[1]) + area.top for point in polygon]
-        boxes.append(TextBox(text, Rect(min(xs), min(ys), max(xs), max(ys))))
+        score = None
+        if len(item) > 2:
+            try:
+                value = float(item[2])
+                if math.isfinite(value) and 0 <= value <= 1:
+                    score = value
+            except (TypeError, ValueError):
+                pass
+        boxes.append(TextBox(text, Rect(min(xs), min(ys), max(xs), max(ys)), score))
     return boxes
 
 
-def _boxes_to_messages(boxes: list[TextBox], area: Rect) -> list[Message]:
+def _boxes_to_messages(boxes: list[TextBox], area: Rect, sources: list[dict] | None = None) -> list[Message]:
     if not boxes:
         return []
     boxes = sorted(boxes, key=lambda box: (box.rect.top, box.rect.left))
@@ -85,6 +96,7 @@ def _boxes_to_messages(boxes: list[TextBox], area: Rect) -> list[Message]:
 
     messages: list[Message] = []
     message_bounds: list[Rect] = []
+    message_boxes: list[list[TextBox]] = []
     midpoint = area.left + area.width / 2
     dead_zone = area.width * CENTER_DEAD_ZONE_RATIO
     for row in rows:
@@ -114,6 +126,7 @@ def _boxes_to_messages(boxes: list[TextBox], area: Rect) -> list[Message]:
                 min(bound.height, previous.height) * MESSAGE_MERGE_GAP_RATIO,
             )
             if -MESSAGE_MERGE_OVERLAP_PX <= gap <= max_gap and edge_delta <= area.width * EDGE_ALIGNMENT_RATIO:
+                message_boxes[-1].extend(row)
                 messages[-1] = Message(side, f"{messages[-1].text} {text}")
                 message_bounds[-1] = Rect(
                     min(previous.left, bound.left),
@@ -124,6 +137,21 @@ def _boxes_to_messages(boxes: list[TextBox], area: Rect) -> list[Message]:
                 continue
         messages.append(Message(side, text))
         message_bounds.append(bound)
+        message_boxes.append(list(row))
+    if sources is not None:
+        for index, (message, bounds, members) in enumerate(zip(messages, message_bounds, message_boxes)):
+            scores = [b.confidence for b in members]
+            confidence = min(scores) if scores and all(s is not None for s in scores) else None
+            hints = []
+            # Conservative message-level warning, not a probability of correctness.
+            if confidence is not None and confidence < 0.8:
+                hints.append('lowConfidence')
+            if index and message.text == messages[index - 1].text:
+                hints.append('duplicate')
+            if bounds.left < midpoint < bounds.right or abs((bounds.left + bounds.right) / 2 - midpoint) < area.width * 0.15:
+                hints.append('speakerUncertain')
+            sources.append({'id': uuid.uuid4().hex, 'bounds': [bounds.left, bounds.top, bounds.right, bounds.bottom],
+                            'confidence': confidence, 'hints': hints})
     return [message for message in messages if message.text]
 
 
@@ -153,9 +181,12 @@ def capture_desktop_chat(
     else:
         image, title = capture_frame(screen_rect)
     boxes = _ocr_boxes(screen_rect, image)
-    messages = _boxes_to_messages(boxes, screen_rect)
+    sources: list[dict] = []
+    messages = _boxes_to_messages(boxes, screen_rect, sources)
     if not messages:
         raise RuntimeError(msg("error.noText"))
     # Keep the raw window title; the localized fallback is applied at display time
     # so the allowlist check never matches against translated placeholder text.
-    return ChatSnapshot(title or "", messages, "\n".join(box.text for box in boxes))
+    from .review_preview import ReviewPreview
+    return ChatSnapshot(title or "", messages, "\n".join(box.text for box in boxes),
+                        review_sources=sources, review_preview=ReviewPreview(image, screen_rect, sources))

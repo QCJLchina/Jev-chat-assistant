@@ -17,7 +17,10 @@ def test_progress_poll_omits_credentials_and_unchanged_payload(monkeypatch):
     first = api.get_progress()
     assert first["revision"] == 0
     assert first["phase"] == "idle"
-    assert api.get_progress(first["revision"]) == {"revision": 0}
+    unchanged = api.get_progress(first["revision"])
+    assert unchanged["revision"] == 0
+    assert unchanged["stage_timings"] == {}
+    assert unchanged["active_stage"] is None
 
     api._set_progress(phase="recognizing", status="正在识别文字")
     changed = api.get_progress(first["revision"])

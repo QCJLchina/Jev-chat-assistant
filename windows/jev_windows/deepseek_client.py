@@ -115,7 +115,11 @@ def _request_json(
         # Carry the status code as machine-readable data. Callers must not have to
         # parse it back out of localized text, which changes with the UI language.
         raise DeepSeekError(message, exc.code) from None
-    except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+    except (TimeoutError, socket.timeout) as exc:
+        raise DeepSeekError(msg("error.modelTimeout")) from None
+    except urllib.error.URLError as exc:
+        if isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+            raise DeepSeekError(msg("error.modelTimeout")) from None
         raise DeepSeekError(msg("error.modelConnect")) from None
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise DeepSeekError(msg("error.modelData")) from exc

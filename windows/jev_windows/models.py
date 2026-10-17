@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class ChatSnapshot:
     messages: list[Message]
     raw_text: str = ""
     background: str = ""
+    review_sources: list[dict] = field(default_factory=list, compare=False, repr=False)
+    review_preview: Any = field(default=None, compare=False, repr=False)
 
 
 @dataclass

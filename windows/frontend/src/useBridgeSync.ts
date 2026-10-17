@@ -177,7 +177,7 @@ export function useBridgeSync(state: UiState, sink: SelectionSink) {
   onBeforeUnmount(stop)
 
   return {
-    applySelection, applyState, loadState, pollProgress, pollSelection,
+    applyProgress, applySelection, applyState, loadState, pollProgress, pollSelection,
     refreshSelection, refreshAnalysisProgress, readProgress,
     setTracking: (value: 'analysis' | 'update' | null) => { trackingState.value = value },
     isTracking, isPolling: polling,

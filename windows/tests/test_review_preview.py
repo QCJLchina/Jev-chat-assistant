@@ -211,3 +211,108 @@ def test_unused_helpers_are_reachable_from_the_module():
     assert callable(module.AnalysisController.preview_review)
     assert callable(module.AnalysisController.discard_review)
     assert isinstance(Message("me", "x"), Message)
+
+
+# --- Bounded review preview cache and bridge access ---
+from io import BytesIO
+from PIL import Image
+from jev_windows.review_preview import ReviewPreview, MAX_ENCODED_BYTES
+
+
+def _image(size=(200, 100)):
+    buf = BytesIO()
+    Image.new("RGB", size, color=(120, 80, 40)).save(buf, format="PNG")
+    buf.seek(0)
+    return Image.open(buf)
+
+
+def test_crop_returns_data_url_for_known_message():
+    area = Rect(0, 0, 200, 100)
+    sources = [{"id": "abc", "bounds": [10, 10, 90, 40]}]
+    preview = ReviewPreview(_image(), area, sources)
+    assert preview.available
+    url = preview.crop("abc")
+    assert url and url.startswith("data:image/png;base64,")
+    preview.close()
+    assert not preview.available
+
+
+def test_unknown_message_raises_from_controller(rig, monkeypatch):
+    from test_review_workflow import prepare
+    from test_task_controller import join
+
+    monkeypatch.setattr("jev_windows.task_controller.load_api_key", lambda: "")
+    task = prepare(rig)
+    join(rig.workers[-1])
+    with pytest.raises(ValueError):
+        rig.controller.review_preview(task, "missing")
+
+
+def test_get_review_preview_bridge_success(api, monkeypatch):
+    import time
+    from jev_windows import task_controller as module
+    from jev_windows.config import AppConfig
+    from jev_windows.models import ChatSnapshot, Message
+
+    monkeypatch.setattr(AppConfig, "load", classmethod(lambda cls: api.settings))
+    monkeypatch.setattr(module, "load_api_key", lambda: "fixture-key")
+
+    area = Rect(0, 0, 200, 100)
+    sources = [{"id": "msg-1", "bounds": [10, 10, 90, 40], "confidence": 0.9, "hints": []}]
+    preview = ReviewPreview(_image(), area, sources)
+    snapshot = ChatSnapshot("fixture", [Message("other", "hello")], "hello", review_sources=sources, review_preview=preview)
+    monkeypatch.setattr(module.workflow.AnalysisService, "capture", lambda *a, **k: snapshot)
+
+    api.settings.chat_rect = area
+    api.settings.selection_mode = "screen"
+    assert api.analyze()["ok"] is True
+
+    for _ in range(100):
+        if api.get_progress()["review_id"]:
+            break
+        time.sleep(0.01)
+    review_id = api.get_progress()["review_id"]
+    assert review_id
+
+    result = api.get_review_preview(review_id, "msg-1")
+    assert result["ok"] is True
+    assert result["review_id"] == review_id
+    assert result["message_id"] == "msg-1"
+    assert result["image"].startswith("data:image/png;base64,")
+
+
+def test_get_review_preview_bridge_invalid(api, monkeypatch):
+    import time
+    from jev_windows import task_controller as module
+    from jev_windows.config import AppConfig
+    from jev_windows.models import ChatSnapshot, Message
+
+    monkeypatch.setattr(AppConfig, "load", classmethod(lambda cls: api.settings))
+    monkeypatch.setattr(module, "load_api_key", lambda: "fixture-key")
+
+    area = Rect(0, 0, 200, 100)
+    sources = [{"id": "msg-1", "bounds": [10, 10, 90, 40]}]
+    preview = ReviewPreview(_image(), area, sources)
+    snapshot = ChatSnapshot("fixture", [Message("other", "hello")], "hello", review_sources=sources, review_preview=preview)
+    monkeypatch.setattr(module.workflow.AnalysisService, "capture", lambda *a, **k: snapshot)
+
+    api.settings.chat_rect = area
+    api.settings.selection_mode = "screen"
+    api.analyze()
+
+    for _ in range(100):
+        if api.get_progress()["review_id"]:
+            break
+        time.sleep(0.01)
+    review_id = api.get_progress()["review_id"]
+    assert review_id
+
+    # Nonexistent message id returns bridge error
+    err_msg = api.get_review_preview(review_id, "nonexistent")
+    assert err_msg["ok"] is False
+    assert err_msg["error"]
+
+    # Nonexistent review id returns bridge error
+    err_rev = api.get_review_preview("nonexistent-review", "msg-1")
+    assert err_rev["ok"] is False
+    assert err_rev["error"]

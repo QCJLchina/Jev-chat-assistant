@@ -38,6 +38,9 @@ export type UpdateInfo = {
 
 export type UiState = {
   limits?: InputLimits
+  stage_timings?: Record<string, number>
+  active_stage?: string | null
+  active_stage_elapsed_ms?: number
   module_visibility?: ModuleVisibility
   language: Language; resolved_language: Locale; status_message?: Message; error_message?: Message
   revision: number; status: string; phase: string; preview: { side: string; text: string }[]
@@ -65,6 +68,7 @@ export type Progress = { revision: number, limits?: InputLimits } & Partial<Pick
   | 'failed_stage' | 'retryable_stages' | 'context_stats'
   | 'selection_mode' | 'selection_binding' | 'selection_revision' | 'chat_rect'
   | 'review_id' | 'review_messages' | 'task_intent'
+  | 'stage_timings' | 'active_stage' | 'active_stage_elapsed_ms'
   | 'reply_revision' | 'reply_histories' | 'ranking_valid'>>
 
 export type Bridge = {
@@ -84,6 +88,8 @@ export type Bridge = {
   analyze_text(payload: { text: string; preferences: ReplyPreferences; context?: AnalysisContext; intent?: ReplyIntent }): Promise<AnalysisResult>
   submit_review(payload: { review_id: string; messages: ReviewMessage[]; preferences: ReplyPreferences; context: AnalysisContext; intent: ReplyIntent }): Promise<AnalysisResult>
   preview_review(payload: { review_id: string; messages: ReviewMessage[]; context: AnalysisContext }): Promise<BridgeResult & { context_stats: ContextStats }>
+  reset_session(): Promise<BridgeResult & Progress>
+  get_review_preview(reviewId: string, messageId: string): Promise<BridgeResult & { image: string | null }>
   discard_review(reviewId: string): Promise<BridgeResult>
   rewrite_reply(taskId: string, index: number, action: string, revision: number): Promise<AnalysisResult>
   undo_reply(taskId: string, index: number, revision: number): Promise<BridgeResult>

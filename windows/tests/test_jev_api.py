@@ -51,6 +51,18 @@ def test_invalid_direct_jev_key_has_readable_error(monkeypatch):
         jev_api._post("bad-key", {"state": {}, "questions": {}})
 
 
+def test_urlerror_wrapped_timeout_reports_jev_timeout(monkeypatch):
+    import socket
+    error = urllib.error.URLError(socket.timeout("timed out"))
+    monkeypatch.setattr(
+        jev_api.urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(error),
+    )
+    with pytest.raises(jev_api.JevApiError, match="超时"):
+        jev_api._post("key", {"state": {}, "questions": {}})
+
+
 def test_build_state_default_preserves_calibration_last_ten_contract():
     messages = [("her", str(index)) for index in range(14)] + [("me", "last")]
     expected = [{"from": who, "text": text} for who, text in messages[-10:]]

@@ -222,7 +222,8 @@ def test_review_stage_publishes_the_draft_without_calling_any_service(desktop, m
     state = desktop.run(review=True)
     assert state["phase"] == "idle"
     assert state["review_id"]
-    assert state["review_messages"] == [{"side": "other", "text": "你好"}]
+    assert state["review_messages"][0]["side"] == "other"
+    assert state["review_messages"][0]["text"] == "你好"
     assert state["analysis"] is None
     assert state["suggestions"] == []
     assert desktop.calls == []

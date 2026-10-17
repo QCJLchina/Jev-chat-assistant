@@ -20,6 +20,32 @@ from .context import normalize_context, compose_context
 from .review_limits import validate_draft
 from .safety import assert_safe_chat
 
+_RETRY_TIMING_PHASES: dict[str, tuple[str, ...]] = {
+    "capture": ("capturing", "recognizing"),
+    "judge": ("judging",),
+    "generate": ("generating",),
+    "rank": ("ranking",),
+    "rewrite": ("rewriting",),
+}
+
+
+def _review_wire_messages(snapshot: ChatSnapshot) -> list[dict]:
+    preview_ok = bool(snapshot.review_preview and snapshot.review_preview.available)
+    sources = snapshot.review_sources or []
+    rows: list[dict] = []
+    for index, message in enumerate(snapshot.messages):
+        source = sources[index] if index < len(sources) else {}
+        message_id = source.get("id", "")
+        rows.append({
+            "id": message_id,
+            "side": message.side,
+            "text": message.text,
+            "confidence": source.get("confidence"),
+            "hints": list(source.get("hints") or []),
+            "preview": bool(message_id and preview_ok),
+        })
+    return rows
+
 
 @dataclass
 class Job:
@@ -62,6 +88,25 @@ class AnalysisController:
         self.job = None
         self.capture_lock = threading.RLock()
 
+    def _release_preview(self, job):
+        if job is None:
+            return
+        for snapshot in (job.snapshot, job.original_snapshot):
+            if snapshot is not None and snapshot.review_preview is not None:
+                snapshot.review_preview.close()
+
+    def review_preview(self, review_id, message_id):
+        with self.progress.lock:
+            job = self._lookup(review_id)
+            if not job.review or job.cancel.is_set() or self.progress.get('review_id') != review_id:
+                raise ValueError(msg('feature.taskExpired'))
+            snapshot = job.original_snapshot
+            if not isinstance(message_id, str) or snapshot is None or not any(s['id'] == message_id for s in snapshot.review_sources):
+                raise ValueError(msg('review.invalidMessages'))
+            preview = snapshot.review_preview
+        image = preview.crop(message_id) if preview else None
+        return {'ok': True, 'review_id': review_id, 'message_id': message_id, 'image': image}
+
     def _current(self, job):
         return self.job is job and not job.cancel.is_set()
 
@@ -101,10 +146,15 @@ class AnalysisController:
                 raise ValueError(msg("error.busy"))
             if self.job:
                 self.job.cancel.set()
-            self._launch(job, window, fresh=True)
+                self._release_preview(self.job)
+            self._launch(job, window, fresh=True, reset_timings=True)
         return {"ok": True, "task_id": job.task_id}
 
-    def _launch(self, job, window, fresh=False):
+    def _launch(self, job, window, fresh=False, reset_timings=False, clear_timing_stage: str | None = None):
+        if reset_timings:
+            self.progress.reset_stage_timings()
+        elif clear_timing_stage:
+            self.progress.reset_stage_timings(clear_stages=_RETRY_TIMING_PHASES.get(clear_timing_stage, ()))
         job.task_id = uuid.uuid4().hex
         job.cancel = threading.Event()
         self.job = job
@@ -127,6 +177,7 @@ class AnalysisController:
             if self.progress.phase() not in {"capturing", "recognizing", "judging", "generating", "ranking", "rewriting"}:
                 raise ValueError(msg("feature.taskInactive"))
             job.cancel.set()
+            self._release_preview(job)
             self.progress.update(phase="idle", status=msg("feature.cancelled"), error="",
                                  failed_stage=job.stage, retryable_stages=[job.stage])
         return {"ok": True}
@@ -145,6 +196,8 @@ class AnalysisController:
                 raise ValueError(msg("feature.invalidRetry"))
             job = copy.copy(old)
             if stage == "capture":
+                self._release_preview(old)
+                job.original_snapshot = None
                 job.snapshot = None
                 job.context_prepared = False
                 job.context_stats = None
@@ -157,7 +210,7 @@ class AnalysisController:
                     job.settings = copy.deepcopy(old.settings)
                     job.settings.chat_rect = selected_rect
             job.stage = stage
-            self._launch(job, window)
+            self._launch(job, window, clear_timing_stage=stage)
         return {"ok": True, "task_id": job.task_id}
 
     def invalidate(self):
@@ -165,11 +218,14 @@ class AnalysisController:
         with self.progress.lock:
             if self.job:
                 self.job.cancel.set()
+                self._release_preview(self.job)
             self.job = None
+            self.progress.reset_stage_timings()
             self.progress.update(task_id=None, input_source=None, failed_stage=None,
                                  retryable_stages=[], preview=[], analysis=None, suggestions=[], context_stats=None,
                                  review_id=None, review_messages=[], reply_histories=[], reply_revision=0,
                                  ranking_valid=False, task_intent="general",
+                                 stage_timings={}, active_stage=None, active_stage_elapsed_ms=0,
                                  error="", status=msg("status.initial"), phase="idle")
 
     def _compose_review(self, old, messages, context):
@@ -206,7 +262,7 @@ class AnalysisController:
             _, stats = self._compose_review(old, messages, context)
         return {"ok": True, "context_stats": stats}
 
-    def discard_review(self, review_id):
+    def discard_review(self, review_id: str):
         """End an unconfirmed draft, keeping the busy/idle rule in one place."""
         with self.progress.lock:
             job = self._lookup(review_id)
@@ -237,7 +293,8 @@ class AnalysisController:
                       snapshot=snapshot, context_prepared=True, context_stats=stats, stage="judge",
                       intent=validate_intent(intent))
             old.cancel.set()
-            self._launch(job, window, fresh=True)
+            self._release_preview(old)
+            self._launch(job, window, fresh=True, reset_timings=True)
             self.progress.update(context_stats=stats)
             return {"ok": True, "task_id": job.task_id}
 
@@ -356,7 +413,7 @@ class AnalysisController:
                     return
                 self.publish(job, phase="idle", status=msg("review.ready"),
                              review_id=job.task_id,
-                             review_messages=[{"side": m.side, "text": m.text} for m in job.snapshot.messages])
+                             review_messages=_review_wire_messages(job.snapshot))
                 return
             if not job.context_prepared:
                 snapshot, stats = compose_context(job.snapshot, job.context_options)

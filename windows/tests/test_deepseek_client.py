@@ -54,6 +54,18 @@ def test_invalid_deepseek_key_has_readable_error(monkeypatch):
         deepseek_client._request_json("", "chat/completions", "bad-key", "openai-chat", body={"messages": []})
 
 
+def test_urlerror_wrapped_timeout_reports_model_timeout(monkeypatch):
+    import socket
+    error = urllib.error.URLError(socket.timeout("timed out"))
+    monkeypatch.setattr(
+        deepseek_client.urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(error),
+    )
+    with pytest.raises(deepseek_client.DeepSeekError, match="超时"):
+        deepseek_client._request_json("", "chat/completions", "key", "openai-chat", body={"messages": []})
+
+
 def test_error_carries_http_status_as_data_not_localized_prose(monkeypatch):
     """The retry decision must not depend on text that changes with UI language."""
     error = urllib.error.HTTPError(
