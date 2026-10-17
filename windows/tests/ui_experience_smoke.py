@@ -84,7 +84,7 @@ def main():
               };
             """)
             page.goto(args.url, wait_until='networkidle')
-            page.wait_for_function('window.__contextSmoke.releasePoll')
+            page.wait_for_function('() => Boolean(window.__contextSmoke.releasePoll)')
             expect(page.locator('.suggestion-list')).to_contain_text('Synthetic ready candidate')
             page.locator('.copy-button').click()
             assert page.evaluate('window.__contextSmoke.copies') == ['Synthetic ready candidate']

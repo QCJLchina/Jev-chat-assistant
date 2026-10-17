@@ -125,7 +125,19 @@ const activeModelBusy = computed(() => lockReasons.value.has('active-model'))
 const bindingBusy = computed(() => lockReasons.value.has('binding'))
 const busy = computed(() => lockReasons.value.has('settings'))
 const sessionBusy = computed(() => lockReasons.value.has('session'))
-const canResetSession = computed(() => !operationsLocked.value && !analysisRunning.value && state.phase !== 'calibrating')
+const canResetSession = computed(() =>
+  !sessionBusy.value
+  && !analysisBusy.value
+  && !busy.value
+  && !bindingBusy.value
+  && !calibrationBusy.value
+  && !showBinding.value
+  && state.phase !== 'calibrating'
+  && !updates.updateRunning.value
+  && !updates.updateReady.value
+  && !updates.updateBusy.value
+  && !updates.updateChecking.value
+)
 const languageBusy = ref(false)
 const visibilityBusy = ref(false)
 
