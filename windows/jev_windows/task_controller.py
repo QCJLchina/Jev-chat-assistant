@@ -16,7 +16,7 @@ from .reply_preferences import resolve_preferences, validate_preferences
 from .models import Analysis, ChatSnapshot, Message
 from .reply_intent import REPLY_INTENT_IDS, validate_intent
 from .context import normalize_context, compose_context
-from .review_limits import validate_draft
+from .review_limits import validate_draft, MAX_DRAFT_CHARACTERS
 from .pages import prepend_page
 from .safety import assert_safe_chat
 
@@ -124,7 +124,10 @@ class AnalysisController:
         selected = validate_preferences({**frozen.reply_preferences, **(preferences or {})})
         selected = resolve_preferences(selected, locale)
         options = normalize_context(context)
-        snapshot = parse_text(text) if text is not None else None
+        if review and text is not None and context and context.get("long_draft") is True:
+            snapshot = parse_text(text, limit=MAX_DRAFT_CHARACTERS)
+        else:
+            snapshot = parse_text(text) if text is not None else None
         key = load_api_key()
         if not key and not review:
             raise ValueError(msg("error.jevKey"))
@@ -254,7 +257,8 @@ class AnalysisController:
         raw = original.raw_text + "\n" + "\n".join(m.text for m in original.messages)
         raw += "\n" + old.context_options.get("prior_text", "") + "\n" + old.context_options.get("background", "")
         raw += "\n" + "\n".join(m.text for m in corrected)
-        return compose_context(ChatSnapshot(original.title, corrected, raw), options)
+        return compose_context(ChatSnapshot(original.title, corrected, raw), options,
+                               personal=(context or {}).get("personal"), relationship=old.settings.relationship)
 
     def add_page(self, review_id, window):
         with self.progress.lock:
@@ -288,7 +292,11 @@ class AnalysisController:
             old = self._lookup(review_id)
             if not old.review or old.original_snapshot is None:
                 raise ValueError(msg("feature.taskExpired"))
-            _, stats = self._compose_review(old, messages, context)
+            effective, stats = self._compose_review(old, messages, context)
+            if "relationship" in stats:
+                stats["outgoing"] = {"relationship": stats.pop("relationship"),
+                                     "background": effective.background,
+                                     "messages": [vars(m) for m in effective.messages]}
         return {"ok": True, "context_stats": stats}
 
     def discard_review(self, review_id: str):
@@ -313,6 +321,7 @@ class AnalysisController:
             if not key:
                 raise ValueError(msg("error.jevKey"))
             frozen = copy.deepcopy(settings)
+            frozen.relationship = stats.pop("relationship", frozen.relationship)
             profile = next((p for p in frozen.model_profiles if p.id == frozen.active_model_id), None)
             model_key = load_model_api_key(profile.id) if profile else ""
             if profile and not (model_key or is_local_base_url(profile.base_url)):

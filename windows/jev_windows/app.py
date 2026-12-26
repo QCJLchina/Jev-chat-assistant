@@ -411,6 +411,29 @@ class DesktopApi:
     # ------------------------------------------------------------------
 
     @bridge_errors
+    def describe_image(self, payload: dict) -> dict:
+        from .vision import image_payload, describe_image
+        if payload.get("confirmed") is not True or payload.get("mask") is not False:
+            raise ValueError(msg("personal.imageWarning"))
+        with self._lock:
+            profile = next((p for p in self.settings.model_profiles if p.id == self.settings.active_model_id), None)
+            if not profile or (profile.id, profile.model, profile.base_url) != (
+                    payload.get("id"), payload.get("model"), payload.get("base_url")):
+                raise ValueError(msg("error.profileMissing"))
+            key = load_model_api_key(profile.id)
+            if not key and not is_local_base_url(profile.base_url):
+                raise ValueError(msg("error.testFields"))
+        with self._analysis.capture_lock:
+            image = image_payload(payload.get("data"))
+        return describe_image(profile, key, image, self.resolved_language)
+
+    @bridge_errors
+    @settings_lock
+    def contact_book(self, action="list", payload=None) -> dict:
+        from .personal import contacts
+        return contacts(action, payload)
+
+    @bridge_errors
     @settings_lock
     def analyze(self, preferences: dict | None = None, context: dict | None = None, intent: str = "general") -> dict:
         return self._analysis.start(self.settings, self.resolved_language, self.window,

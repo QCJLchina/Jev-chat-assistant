@@ -51,6 +51,13 @@ def child(profile, events):
         module.load_api_key = config.load_api_key
         module.load_model_api_key = config.load_model_api_key
     urllib.request.urlopen = forbidden
+    from jev_windows import vision
+    vision._ocr_boxes = lambda *args: []
+    def mock_image(base, key, protocol, body, timeout):
+        assert body["messages"][-1]["content"][1]["type"] == "image_url"
+        record("image")
+        return {"choices": [{"message": {"content": "Blue sticker"}}]}
+    vision.client._call_model = mock_image
     app.DesktopApi.start_background_check = lambda *_: None
     app.UpdateService.check = lambda *_: dict(ok=True, update_available=False,
         current_version="fixture", latest_version="fixture")
@@ -231,6 +238,60 @@ def main():
             assert page.evaluate("window.pywebview.api.get_selection_state()") == previous_selection
             expect(page.locator("#reply-intent")).to_have_value("general")
             result["new_session_real_bridge"] = "passed"
+
+            from PIL import Image
+            image_path = reports / "sample.png"
+            Image.new("RGB", (80, 80), "blue").save(image_path)
+            panel = page.locator(".personal-panel")
+            panel.locator("summary").click()
+            page.locator("#contact-name").fill("Local Fixture")
+            page.locator("#contact-relation").fill("friend")
+            page.locator("#contact-notes").fill("Ruby plans for June")
+            page.locator("#contact-tone").fill("concise")
+            page.locator("#contact-save").click()
+            expect(page.locator("#contact-delete")).to_be_visible()
+            expect(page.locator("#contact-select")).to_have_value(page.locator("#contact-select option").nth(1).get_attribute("value"))
+            assert b"Ruby plans" not in (settings_dir / "contacts.dat").read_bytes()
+            page.locator("#vision-file").set_input_files(image_path)
+            expect(page.locator("#vision-send")).to_be_enabled()
+            assert not any(r["stage"] == "image" for r in records())
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#vision-send").click()
+            expect(page.locator("#vision-text")).to_have_value("Blue sticker")
+            page.locator("#vision-add").click()
+            page.locator("#mask").check()
+            expect(page.locator("#vision-file")).to_have_count(0)
+            page.locator("#mask-terms").fill("Ruby")
+            page.locator("#imitate").check()
+            page.locator("#summarize").check()
+            click("Paste text")
+            page.locator("#analysis-text").fill("other: " + "X"*20001 + "\nme: OK!\nother: Ruby {{PHONE_mk3qbwnj}}")
+            page.locator(".analyze-button").click()
+            preview = page.locator(".outgoing-preview")
+            preview.locator("summary").click()
+            expect(preview).to_contain_text("Earlier excerpts")
+            expect(preview).to_contain_text("Blue sticker")
+            expect(preview).to_contain_text("OK!")
+            assert "Ruby" not in preview.inner_text() and "138 1234" not in preview.inner_text()
+            panel.scroll_into_view_if_needed()
+            page.screenshot(path=str(reports / "personal.png"))
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#contact-select").select_option("")
+            expect(page.locator(".review-panel")).to_have_count(0)
+            expect(page.locator("#analysis-text")).to_have_value("")
+            panel.locator("summary").click()
+            expect(page.locator("#contact-notes")).to_have_value("")
+            expect(page.locator("#contact-select option")).to_have_count(2)
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#contact-select").select_option(index=1)
+            expect(panel).not_to_have_attribute("open", "")
+            panel.locator("summary").click()
+            expect(page.locator("#contact-notes")).to_have_value("Ruby plans for June")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#contact-delete").click()
+            expect(panel).not_to_have_attribute("open", "")
+            assert page.evaluate("window.pywebview.api.contact_book('list', {})")["contacts"] == []
+            result["contacts_mask_summary_vision"] = "passed"
 
             click("Paste text")
             page.locator("#analysis-text").fill("me: Hello\nother: Good morning")

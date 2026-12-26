@@ -9,6 +9,10 @@ import type {
 
 export type { BindingCandidate, SelectionMode } from './contextOptions'
 
+export type Contact = { id: string; name: string; relationship: string; notes: string; tone: string }
+export type Personal = Omit<Contact, 'id' | 'name'> & { mask: boolean; terms: string; imitate: boolean; summarize: boolean }
+export const blankContact = (): Contact => ({ id: '', name: '', relationship: '', notes: '', tone: '' })
+
 export type ProviderPreset = {
   id: string; name: string; base_url: string; protocol: string
   default_model: string; models: string[]; key_site: string; local: boolean
@@ -89,6 +93,8 @@ export type Bridge = {
   analyze_text(payload: { text: string; preferences: ReplyPreferences; context?: AnalysisContext; intent?: ReplyIntent }): Promise<AnalysisResult>
   set_shortcut(enabled: boolean): Promise<BridgeResult & { active: boolean }>
   set_compact(enabled: boolean): Promise<BridgeResult & { compact: boolean }>
+  contact_book(action: string, payload: Partial<Contact>): Promise<BridgeResult & {contacts: Contact[]; id?: string}>
+  describe_image(payload: {id: string; model: string; base_url: string; data: string; confirmed: boolean; mask: boolean}): Promise<BridgeResult & {text: string}>
   add_page(id: string): Promise<BridgeResult & { overlap: number }>
   submit_review(payload: { streaming?: boolean; review_id: string; messages: ReviewMessage[]; preferences: ReplyPreferences; context: AnalysisContext; intent: ReplyIntent }): Promise<AnalysisResult>
   preview_review(payload: { review_id: string; messages: ReviewMessage[]; context: AnalysisContext }): Promise<BridgeResult & { context_stats: ContextStats }>

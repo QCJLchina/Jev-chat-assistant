@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { checked, display, errorMessage, languages, locale, m, t } from './i18n'
 import type { Language, Message } from './i18n'
 import { version as appVersion } from '../package.json'
+import PersonalPanel from './PersonalPanel.vue'
+import { blankContact } from './types'
+import type { Contact, Personal } from './types'
 import ContextOptions from './ContextOptions.vue'
 import MessageReview from './MessageReview.vue'
 import type { ReviewMessage } from './MessageReview.vue'
@@ -50,6 +53,27 @@ const showReviewOcrExtras = computed(() => state.input_source === 'desktop' || i
 const sessionConfirm = ref(false)
 const textInput = ref('')
 const context = ref<AnalysisContext>({ ...defaultContext })
+const contact = ref(blankContact())
+const mask = ref(false)
+const terms = ref('')
+const imitate = ref(false)
+const summarize = ref(false)
+const sessionEpoch = ref(0)
+function clearPerson() {
+  sessionEpoch.value++
+  contact.value = blankContact()
+  terms.value = ''
+  imitate.value = false
+}
+const personal = computed<Personal | undefined>(() => {
+  const { relationship, notes, tone } = contact.value
+  if (!relationship && !notes && !tone && !mask.value && !imitate.value && !summarize.value) return undefined
+  return { relationship, notes, tone, mask: mask.value, terms: mask.value ? terms.value : '',
+    imitate: imitate.value, summarize: summarize.value }
+})
+function reviewContext() {
+  return personal.value ? { ...context.value, personal: personal.value } : { ...context.value }
+}
 const topmost = ref(true)
 const streaming = ref(false)
 const quickBusy = ref(false)
@@ -120,7 +144,8 @@ const draftCapacityOk = computed(() => draftWithinCapacity(reviewMessages.value,
   state.limits?.draft_messages ?? fallbackLimits.draft_messages,
   state.limits?.draft_characters ?? fallbackLimits.draft_characters))
 const textCount = computed(() => Array.from(textInput.value).length)
-const textTooLong = computed(() => textCount.value > textLimit.value)
+const pasteLimit = computed(() => summarize.value ? state.limits?.draft_characters ?? fallbackLimits.draft_characters : textLimit.value)
+const textTooLong = computed(() => textCount.value > pasteLimit.value)
 const contextTooLong = computed(() => unicodeLength(context.value.prior_text) > textLimit.value
   || unicodeLength(context.value.background) > textLimit.value)
 const stageLabels = computed<Record<RetryStage, string>>(() => ({
@@ -188,12 +213,17 @@ const draftStatsCurrent = computed(() => draftStatsSignature.value === draftSign
 const draftStatsWithinLimit = computed(() => (draftStats.value?.characters ?? 0) <= textLimit.value)
 const draftSignature = computed(() => JSON.stringify([
   reviewMessages.value.map(m => [m.side, m.text]), context.value.prior_text,
-  context.value.background, context.value.message_limit,
+  context.value.background, context.value.message_limit, personal.value,
 ]))
 let draftStatsTimer: number | undefined
 let draftStatsToken = 0
 
 function clearContextSupplements() {
+  // Rebinding a capture window does not discard independent pasted input.
+  // Switching contacts goes through resetSession and clears both.
+  clearPerson()
+  reviewPreviewImage.value = ''
+  state.stream_preview = []
   context.value = { ...context.value, prior_text: '', background: '' }
 }
 function clearAnalysisState() {
@@ -252,14 +282,18 @@ async function refreshDraftStats(immediate = false) {
     try {
       const result = checked(await api.preview_review({
         review_id: reviewId, messages: reviewMessages.value.map(m => ({ ...m })),
-        context: { ...context.value },
+        context: reviewContext(),
       }))
       // A newer request, a newer draft or a discarded review wins.
       if (token !== draftStatsToken || reviewId !== state.review_id || signature !== draftSignature.value) return
       draftStats.value = result.context_stats
       draftStatsSignature.value = signature
     } catch (error) {
-      if (token === draftStatsToken) notify(errorMessage(error), true)
+      if (token === draftStatsToken && reviewId === state.review_id && signature === draftSignature.value) {
+        draftStats.value = null
+        draftStatsSignature.value = ''
+        notify(errorMessage(error), true)
+      }
     }
   }
   if (immediate) await request()
@@ -270,6 +304,8 @@ watch(() => state.review_id, () => {
   pageNotice.value = ''
   // A WebView reload can restore a draft before the user chooses an input.
   if (state.review_id && state.input_source) inputSource.value = state.input_source
+  draftStats.value = null
+  draftStatsSignature.value = ''
   reviewPreviewImage.value = ''
   reviewOriginal.value = (state.review_messages ?? []).map(m => ({ ...m }))
   reviewMessages.value = reviewOriginal.value.map(m => ({ ...m }))
@@ -286,20 +322,22 @@ const retryStages = computed(() => (['capture', 'judge', 'generate', 'rank', 're
 
 function requestNewSession() {
   if (!canResetSession.value) return
-  if (textInput.value || context.value.prior_text || context.value.background || state.task_id || state.review_id || state.suggestions.length || state.analysis) {
+  if (contact.value.name || personal.value || textInput.value || context.value.prior_text || context.value.background || state.task_id || state.review_id || state.suggestions.length || state.analysis) {
     sessionConfirm.value = true
   } else {
     void resetSession()
   }
 }
 
-async function resetSession() {
+async function resetSession(next?: Contact | Event) {
   if (!canResetSession.value || !bridge()?.reset_session) return
   await withLock('session', async () => {
     try {
       const result = checked(await bridge()!.reset_session())
       sync.applyProgress(result)
       textInput.value = ''
+      clearPerson()
+      if (next && 'id' in next) contact.value = next
       context.value = { ...defaultContext }
       reviewMessages.value = []
       reviewOriginal.value = []
@@ -486,7 +524,7 @@ async function analyze() {
   if (reviewDirty.value && !window.confirm(t('review.replaceConfirm'))) return
   const preferences = temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences
   await runAnalysis(() => inputSource.value === 'text'
-    ? bridge()!.analyze_text({ text: textInput.value, preferences: { ...preferences }, context: { ...context.value }, intent: replyIntent.value })
+    ? bridge()!.analyze_text({ text: textInput.value, preferences: { ...preferences }, context: { ...context.value, ...(summarize.value ? { long_draft: true } : {}) }, intent: replyIntent.value })
     : bridge()!.analyze({ ...preferences }, { ...context.value }, replyIntent.value),
   inputSource.value === 'desktop' ? 'capturing' : 'judging', true)
 }
@@ -495,7 +533,7 @@ async function submitReview() {
   const payload = {
     streaming: streaming.value, review_id: state.review_id, messages: reviewMessages.value.map(m => ({ ...m })),
     preferences: { ...(temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences) },
-    context: { ...context.value }, intent: replyIntent.value,
+    context: reviewContext(), intent: replyIntent.value,
   }
   await runAnalysis(() => bridge()!.submit_review(payload), 'judging')
 }
@@ -686,6 +724,10 @@ onBeforeUnmount(() => {
         <button class="button button-outline" :disabled="quickBusy || !!state.review_id" @click="toggleQuick('compact')">{{ t('quick.mini') }}</button>
       </div>
       <p v-if="state.shortcut_active" class="field-hint">{{ t('quick.hint') }}</p>
+      <PersonalPanel :key="sessionEpoch" v-model:contact="contact" v-model:mask="mask" v-model:terms="terms"
+        v-model:imitate="imitate" v-model:summarize="summarize" :profile="activeProfile" :disabled="operationsLocked"
+        :background="context.background" :limit="textLimit" @notify="notify" @select="resetSession"
+        @append="value => { context.background = value; notify(m('personal.added')) }" />
       <section class="surface input-source-panel">
         <div class="input-source-toggle" role="group" :aria-label="t('feature.inputSource')">
           <button class="button" :class="inputSource === 'desktop' ? 'button-primary' : 'button-outline'" :aria-pressed="inputSource === 'desktop'" :disabled="operationsLocked" @click="switchInput('desktop')">{{ t('feature.inputDesktop') }}</button>
@@ -694,8 +736,8 @@ onBeforeUnmount(() => {
         <template v-if="inputSource === 'text'">
           <label class="field-label" for="analysis-text">{{ t('feature.textLabel') }}</label>
           <textarea id="analysis-text" v-model="textInput" rows="7" :disabled="operationsLocked" :placeholder="t('feature.textPlaceholder')" :aria-invalid="textTooLong" :aria-describedby="textTooLong ? 'text-input-hint text-input-count text-input-error' : 'text-input-hint text-input-count'"></textarea>
-          <div class="field-hint text-input-meta"><span id="text-input-hint">{{ t('feature.textHint') }}</span><span id="text-input-count">{{ t('feature.textCount', { count: textCount, limit: textLimit }) }}</span></div>
-          <p v-if="textTooLong" id="text-input-error" class="text-input-error" role="alert">{{ t('feature.textTooLong', { count: textCount, limit: textLimit }) }}</p>
+          <div class="field-hint text-input-meta"><span id="text-input-hint">{{ t('feature.textHint') }}</span><span id="text-input-count">{{ t('feature.textCount', { count: textCount, limit: pasteLimit }) }}</span></div>
+          <p v-if="textTooLong" id="text-input-error" class="text-input-error" role="alert">{{ summarize ? t('review.capacityExceeded') : t('feature.textTooLong', { count: textCount, limit: pasteLimit }) }}</p>
         </template>
         <div class="temporary-heading">
           <button class="text-action" :aria-expanded="temporaryOpen" aria-controls="temporary-preferences" @click="temporaryOpen = !temporaryOpen"><ChevronDown :size="15" :class="{ collapsed: !temporaryOpen }" />{{ t('feature.temporaryPreferences') }}</button>
@@ -733,6 +775,12 @@ onBeforeUnmount(() => {
           <button class="button button-outline" :disabled="operationsLocked || reviewDirty" @click="addPage">{{ t('quick.earlier') }}</button>
           <span class="field-hint">{{ pageNotice || t('quick.pages') }}</span>
         </div>
+        <details v-if="draftStatsCurrent && draftStats?.outgoing" class="outgoing-preview">
+          <summary>{{ t('personal.preview') }} · {{ draftStats.characters }} {{ draftStats.summary ? ' · ' + t('personal.summary') : '' }}</summary>
+          <pre>{{ draftStats.outgoing.relationship }}
+{{ draftStats.outgoing.background }}</pre>
+          <p v-for="(line, index) in draftStats.outgoing.messages" :key="index">{{ t(line.side === 'me' ? 'messages.me' : 'messages.other') }} · {{ line.text }}</p>
+        </details>
         <MessageReview v-model="reviewMessages" :disabled="operationsLocked" :show-ocr-extras="showReviewOcrExtras" @preview="loadReviewPreview" />
         <figure v-if="reviewPreviewImage" class="review-preview"><img :src="reviewPreviewImage" :alt="t('review.preview')" /><figcaption class="field-hint">{{ t('review.previewCaption') }}</figcaption></figure>
         <p v-if="!reviewMessages.some(m => m.text.trim())" class="text-input-error" role="alert">{{ t('review.empty') }}</p>

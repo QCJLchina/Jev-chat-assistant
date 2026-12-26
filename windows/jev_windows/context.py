@@ -31,7 +31,7 @@ def normalize_context(payload=None) -> dict:
     return {"prior_text": prior_text, "background": background, "message_limit": message_limit}
 
 
-def compose_context(snapshot: ChatSnapshot, options) -> tuple[ChatSnapshot, dict]:
+def compose_context(snapshot: ChatSnapshot, options, *, personal=None, relationship="") -> tuple[ChatSnapshot, dict]:
     """Scan all input, then select messages and enforce the Unicode body budget.
 
     The source snapshot is never mutated. Raw input remains complete, including
@@ -50,11 +50,20 @@ def compose_context(snapshot: ChatSnapshot, options) -> tuple[ChatSnapshot, dict
     prior_messages = parse_text(prior_text).messages if prior_text.strip() else []
     messages = [*prior_messages, *snapshot.messages]
     selected = messages if message_limit is None else messages[-message_limit:]
+    extra = {}
+    if personal is not None:
+        from .personal import prepare
+        selected, background, relationship, summary = prepare(selected, background, relationship, personal)
+        extra = {"relationship": relationship, "summary": summary}
+        if personal.get("mask") is True:
+            raw_text = "\n".join(m.text for m in selected)
+            snapshot = replace(snapshot, title="", review_sources=[], review_preview=None)
     characters = sum(len(message.text) for message in selected) + len(background)
     if characters > MAX_TEXT_LENGTH:
         raise ValueError(msg("context.tooLong"))
     effective = replace(snapshot, messages=selected, raw_text=raw_text, background=background)
     return effective, {
+        **extra,
         "total_messages": len(messages),
         "used_messages": len(selected),
         "characters": characters,

@@ -2,7 +2,11 @@
 
 [简体中文](../README.md) | [English](README.en.md) | [Français](README.fr.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-**Version: v1.5.0**
+**Version: v1.6.0**
+
+## v1.6.0
+
+Optional contact profiles are encrypted for your Windows account. Switching clears the conversation. You can match your tone, extract earlier messages from long chats and mask common identifiers. Check the outgoing preview. Sending a selected image to the reply model requires separate confirmation and sends unmasked pixels. Desktop captures stay local.
 
 ## v1.4.0 new features
 

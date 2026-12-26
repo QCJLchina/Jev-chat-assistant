@@ -2,7 +2,11 @@
 
 [简体中文](../README.md) | [English](README.en.md) | [Français](README.fr.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-**Version : v1.5.0**
+**Version : v1.6.0**
+
+## v1.6.0
+
+Les profils facultatifs sont chiffrés pour votre compte Windows. Changer de contact efface la conversation. Vous pouvez imiter votre ton, résumer par extraits et masquer les identifiants courants. Vérifiez l’aperçu. Toute image sélectionnée est envoyée sans masquage au modèle après confirmation séparée. Les captures restent locales.
 
 ## Nouveautés v1.4.0
 

@@ -14,3 +14,7 @@
 .mini-item p{flex:1 1 210px;margin:0;white-space:pre-wrap}
 .stream-draft{padding:12px 16px;background:#eff7ff;border-radius:10px;color:#285675;white-space:pre-wrap;overflow-wrap:anywhere}
 .stream-draft:last-of-type::after{content:'▍';color:#2083ba}
+
+.outgoing-preview{margin:12px 0;padding:12px 14px;border:1px solid #c6dfee;background:#f2f9ff;color:#21567c;border-radius:10px;max-height:300px;overflow:auto;overflow-wrap:anywhere;font-size:13px}
+.outgoing-preview summary{cursor:pointer;font-weight:650}
+.outgoing-preview pre,.outgoing-preview p{font:inherit;line-height:1.55;white-space:pre-wrap;margin:6px 0}

@@ -1,6 +1,8 @@
 export type MessageLimit = null | 10 | 20 | 50
-export type AnalysisContext = { prior_text: string; background: string; message_limit: MessageLimit }
+export type AnalysisContext = { personal?: import('./types').Personal; long_draft?: boolean; prior_text: string; background: string; message_limit: MessageLimit }
 export type ContextStats = {
+  summary?: string
+  outgoing?: { relationship: string; background: string; messages: { side: string; text: string }[] }
   total_messages: number; used_messages: number; characters: number
   message_limit: MessageLimit; omitted_messages: number
 }
