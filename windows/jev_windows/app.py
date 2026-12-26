@@ -137,6 +137,9 @@ class DesktopApi:
     def __init__(self):
         self.settings = AppConfig.load()
         self.resolved_language = resolve_language(self.settings.language)
+        from .hotkey import CaptureShortcut
+        self._shortcut = CaptureShortcut()
+        self._full_size = None
         self.window = None
         self._lock = threading.RLock()
         self.progress = ProgressState(self.resolved_language)
@@ -208,6 +211,8 @@ class DesktopApi:
             **state,
             "revision": revision,
             "version": __version__,
+            "shortcut_active": self._shortcut.active,
+            "compact": self._full_size is not None,
             "language": self.settings.language,
             "resolved_language": self.resolved_language,
             "chat_rect": _rect_data(self.settings.chat_rect),
@@ -426,7 +431,12 @@ class DesktopApi:
     def submit_review(self, payload: dict) -> dict:
         return self._analysis.submit_review(payload.get("review_id"), payload.get("messages"),
             self.settings, self.resolved_language, preferences=payload.get("preferences"),
-            context=payload.get("context"), intent=payload.get("intent", "general"), window=self.window)
+            context=payload.get("context"), intent=payload.get("intent", "general"), window=self.window,
+            streaming=payload.get("streaming", False))
+
+    @bridge_errors
+    def add_page(self, review_id: str) -> dict:
+        return self._analysis.add_page(review_id, self.window)
 
     @bridge_errors
     def preview_review(self, payload: dict) -> dict:
@@ -467,14 +477,40 @@ class DesktopApi:
 
     @bridge_errors
     @settings_lock
-    def retry_analysis(self, task_id: str, stage: str) -> dict:
+    def retry_analysis(self, task_id: str, stage: str, streaming: bool | None = None) -> dict:
         if stage == "rewrite":
             return self._analysis.retry_rewrite(task_id)
-        return self._analysis.retry(task_id, stage, self.window, self.settings.chat_rect, self.settings.window_binding)
+        return self._analysis.retry(task_id, stage, self.window, self.settings.chat_rect, self.settings.window_binding, streaming)
 
     # ------------------------------------------------------------------
     # Window and clipboard
     # ------------------------------------------------------------------
+
+    @bridge_errors
+    @settings_lock
+    def set_shortcut(self, enabled: bool) -> dict:
+        from .hotkey import CaptureShortcut
+        self._shortcut.close()
+        if enabled is True:
+            self._shortcut = CaptureShortcut()
+            if not self.window or not self._shortcut.start(self.window):
+                raise ValueError(msg("quick.conflict"))
+        return {"ok": True, "active": self._shortcut.active}
+
+    @bridge_errors
+    @settings_lock
+    def set_compact(self, enabled: bool) -> dict:
+        if self.window and enabled is True and not self._full_size:
+            size = (self.window.width, self.window.height, self.window.on_top)
+            self.window.resize(420, 480)
+            self.window.on_top = True
+            self._full_size = size
+        elif self.window and not enabled and self._full_size:
+            width, height, pinned = self._full_size
+            self.window.resize(width, height)
+            self.window.on_top = pinned
+            self._full_size = None
+        return {"ok": True, "compact": self._full_size is not None}
 
     def set_on_top(self, value: bool) -> dict:
         if self.window:
@@ -565,7 +601,7 @@ def main() -> None:
         frontend.as_uri(),
         width=980,
         height=760,
-        min_size=(760, 620),
+        min_size=(390, 380),
         resizable=True,
         on_top=True,
     )
@@ -580,6 +616,7 @@ def main() -> None:
     except Exception as exc:
         show_startup_error(api.resolved_language, translate("error.webview", api.resolved_language))
     finally:
+        api._shortcut.close()
         api._analysis.invalidate()
 
 

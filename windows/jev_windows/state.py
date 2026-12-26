@@ -38,6 +38,7 @@ class ProgressState:
             "preview": [],
             "analysis": None,
             "suggestions": [],
+            "stream_preview": [],
             "error": "",
             "task_id": None,
             "input_source": None,
@@ -131,6 +132,8 @@ class ProgressState:
     def update(self, **updates: object) -> None:
         """Apply progress fields, keeping messages translatable until render."""
         with self._lock:
+            if "phase" in updates and updates["phase"] != "generating":
+                updates["stream_preview"] = []
             for field in ("status", "error"):
                 if field in updates:
                     updates[field + "_message"] = describe(updates[field])

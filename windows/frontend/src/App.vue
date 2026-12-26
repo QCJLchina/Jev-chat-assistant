@@ -51,6 +51,42 @@ const sessionConfirm = ref(false)
 const textInput = ref('')
 const context = ref<AnalysisContext>({ ...defaultContext })
 const topmost = ref(true)
+const streaming = ref(false)
+const quickBusy = ref(false)
+const pageNotice = ref('')
+async function toggleQuick(kind: 'compact' | 'shortcut') {
+  const api = bridge()
+  if (!api || quickBusy.value) return
+  quickBusy.value = true
+  try {
+    if (kind === 'compact') state.compact = checked(await api.set_compact(!state.compact)).compact
+    else state.shortcut_active = checked(await api.set_shortcut(!state.shortcut_active)).active
+  } catch (error) { notify(errorMessage(error), true) }
+  finally { quickBusy.value = false }
+}
+async function shortcutCaptureFromMini() {
+  await toggleQuick('compact')
+  if (!state.compact && !state.review_id) await analyze()
+}
+async function shortcutCapture() {
+  if (!state.shortcut_active || page.value !== 'home' || operationsLocked.value || showModel.value
+      || sessionConfirm.value || showBinding.value || quickBusy.value || inputSource.value !== 'desktop') return
+  if (state.compact) await toggleQuick('compact')
+  if (!state.review_id && canAnalyze.value) await analyze()
+  else if (state.review_id && !reviewDirty.value) await addPage()
+}
+async function addPage() {
+  const api = bridge()
+  const id = state.review_id
+  if (!api || !id || operationsLocked.value || reviewDirty.value) return
+  await withLock('analysis-request', async () => {
+    try {
+      const result = checked(await api.add_page(id))
+      await sync.refreshAnalysisProgress()
+      pageNotice.value = result.overlap ? t('quick.merged', { count: result.overlap }) : t('quick.check')
+    } catch (error) { notify(errorMessage(error), true) }
+  })
+}
 const toast = ref<Message | string>('')
 const toastError = ref(false)
 const jevKey = ref('')
@@ -231,6 +267,9 @@ async function refreshDraftStats(immediate = false) {
 }
 
 watch(() => state.review_id, () => {
+  pageNotice.value = ''
+  // A WebView reload can restore a draft before the user chooses an input.
+  if (state.review_id && state.input_source) inputSource.value = state.input_source
   reviewPreviewImage.value = ''
   reviewOriginal.value = (state.review_messages ?? []).map(m => ({ ...m }))
   reviewMessages.value = reviewOriginal.value.map(m => ({ ...m }))
@@ -454,7 +493,7 @@ async function analyze() {
 async function submitReview() {
   if (!canSubmitReview.value || !state.review_id) return
   const payload = {
-    review_id: state.review_id, messages: reviewMessages.value.map(m => ({ ...m })),
+    streaming: streaming.value, review_id: state.review_id, messages: reviewMessages.value.map(m => ({ ...m })),
     preferences: { ...(temporaryEnabled.value ? effectivePreferences.value : state.reply_preferences) },
     context: { ...context.value }, intent: replyIntent.value,
   }
@@ -513,7 +552,7 @@ async function retryAnalysis(stage: RetryStage) {
   const phases: Record<RetryStage, string> = {
     capture: 'capturing', judge: 'judging', generate: 'generating', rank: 'ranking', rewrite: 'rewriting',
   }
-  await runAnalysis(() => bridge()!.retry_analysis(taskId, stage), phases[stage])
+  await runAnalysis(() => bridge()!.retry_analysis(taskId, stage, streaming.value), phases[stage])
 }
 
 // --- window, clipboard, settings save, updates -----------------------------
@@ -593,11 +632,13 @@ watch([locale, () => state.version], () => {
 }, { immediate: true })
 
 onMounted(() => {
+  window.addEventListener('jev-capture', shortcutCapture)
   if (bridge()) void sync.loadState()
   else window.addEventListener('pywebviewready', () => { void sync.loadState() }, { once: true })
   window.setTimeout(() => { if (updates.updateInfo.value === null) void updates.checkForUpdates(false) }, 4000)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('jev-capture', shortcutCapture)
   window.clearTimeout(toastTimer)
   window.clearTimeout(draftStatsTimer)
   models.dispose()
@@ -606,7 +647,7 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="app-shell">
-    <header class="topbar">
+    <header v-if="!state.compact" class="topbar">
       <div class="brand-lockup">
         <div class="brand-mark"><Sparkles :size="19" /></div>
         <div><div class="brand-name">Jev <span>{{ t('app.short') }}</span></div><div class="brand-caption">{{ t('app.caption') }}</div></div>
@@ -617,7 +658,20 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <template v-if="page === 'home'">
+    <section v-if="state.compact" class="mini-panel">
+      <div class="mini-top"><strong>Jev</strong>
+        <button class="button button-outline" :disabled="quickBusy" @click="toggleQuick('compact')">{{ t('quick.full') }}</button>
+      </div>
+      <p class="field-hint">{{ state.error || state.status }}</p>
+      <p v-if="state.review_id">{{ t('review.ready') }}</p>
+      <p v-for="(text, i) in state.stream_preview" :key="i" class="stream-draft">{{ text }}</p>
+      <article class="surface mini-item" v-for="(reply, index) in state.suggestions" :key="index">
+        <p>{{ reply.text }}</p>
+        <button class="copy-button" @click="copyReply(reply.text)"><Copy :size="15" />{{ t('common.copy') }}</button>
+      </article>
+      <button v-if="inputSource === 'desktop' && !state.review_id" class="button button-primary" :disabled="!canAnalyze" @click="shortcutCaptureFromMini">{{ t('review.capture') }}</button>
+    </section>
+    <template v-else-if="page === 'home'">
       <button v-if="updateInfo?.update_available" class="update-banner" @click="navigateSettings">
         <Download :size="16" /><span>{{ t('update.banner', { version: updateInfo.latest_version }) }}</span><ArrowRight :size="15" />
       </button>
@@ -626,6 +680,12 @@ onBeforeUnmount(() => {
         <div class="jev-badge"><ShieldCheck :size="18" /><span>{{ t('home.safety') }}</span></div>
       </section>
 
+      <div class="quick-tools">
+        <label><input type="checkbox" v-model="streaming" :disabled="operationsLocked" />{{ t('quick.stream') }}</label>
+        <label :title="t('quick.hint')"><input type="checkbox" :checked="state.shortcut_active" :disabled="quickBusy || operationsLocked" @click.prevent="toggleQuick('shortcut')" />{{ t('quick.key') }} · Ctrl+Alt+J</label>
+        <button class="button button-outline" :disabled="quickBusy || !!state.review_id" @click="toggleQuick('compact')">{{ t('quick.mini') }}</button>
+      </div>
+      <p v-if="state.shortcut_active" class="field-hint">{{ t('quick.hint') }}</p>
       <section class="surface input-source-panel">
         <div class="input-source-toggle" role="group" :aria-label="t('feature.inputSource')">
           <button class="button" :class="inputSource === 'desktop' ? 'button-primary' : 'button-outline'" :aria-pressed="inputSource === 'desktop'" :disabled="operationsLocked" @click="switchInput('desktop')">{{ t('feature.inputDesktop') }}</button>
@@ -668,6 +728,10 @@ onBeforeUnmount(() => {
           <p>{{ t('session.prior', { count: unicodeLength(context.prior_text) }) }}</p>
           <p>{{ t('context.background') }}: {{ context.background || t('session.none') }}</p>
           <p v-if="draftStats">{{ t('context.appliedLimit', { limit: draftStats.message_limit ?? t('context.all') }) }} · {{ t('context.usedMessages', { count: draftStats.used_messages }) }} · {{ t('context.omittedMessages', { count: draftStats.omitted_messages }) }}</p>
+        </div>
+        <div v-if="state.input_source === 'desktop'" class="page-tools">
+          <button class="button button-outline" :disabled="operationsLocked || reviewDirty" @click="addPage">{{ t('quick.earlier') }}</button>
+          <span class="field-hint">{{ pageNotice || t('quick.pages') }}</span>
         </div>
         <MessageReview v-model="reviewMessages" :disabled="operationsLocked" :show-ocr-extras="showReviewOcrExtras" @preview="loadReviewPreview" />
         <figure v-if="reviewPreviewImage" class="review-preview"><img :src="reviewPreviewImage" :alt="t('review.preview')" /><figcaption class="field-hint">{{ t('review.previewCaption') }}</figcaption></figure>
@@ -745,6 +809,7 @@ onBeforeUnmount(() => {
       <section class="surface suggestions-section">
         <div class="result-heading"><div><span class="eyebrow">{{ t('replies.eyebrow') }}</span><h2>{{ t('replies.title') }}</h2></div><span class="suggestion-caption">{{ t('replies.caption') }}</span></div>
         <div v-if="state.suggestions.length && state.ranking_valid === false" class="reply-actions"><p>{{ t('review.pendingRank') }}</p><button class="button button-outline" :disabled="operationsLocked" @click="rankReplies">{{ t('review.rank') }}</button></div>
+        <p v-for="(text, index) in state.stream_preview" :key="index" class="stream-draft">{{ text }}</p>
         <div v-if="state.suggestions.length" class="suggestion-list">
           <article v-for="(suggestion, index) in state.suggestions" :key="index" class="suggestion-item">
             <span class="suggestion-number">0{{ index + 1 }}</span>
@@ -759,7 +824,7 @@ onBeforeUnmount(() => {
             <button class="copy-button" @click="copyReply(suggestion.text)"><Copy :size="15" />{{ t('common.copy') }}</button>
           </article>
         </div>
-        <div v-else class="suggestion-empty"><Sparkles :size="16" />{{ state.profiles.length ? t('replies.empty') : t('replies.setup') }}<button class="inline-link" @click="navigateSettings">{{ t('replies.configure') }} <ArrowRight :size="13" /></button></div>
+        <div v-else-if="!state.stream_preview?.length" class="suggestion-empty"><Sparkles :size="16" />{{ state.profiles.length ? t('replies.empty') : t('replies.setup') }}<button class="inline-link" @click="navigateSettings">{{ t('replies.configure') }} <ArrowRight :size="13" /></button></div>
       </section>
     </template>
 
@@ -838,7 +903,7 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <footer class="app-footer"><span>{{ t('app.name') }} <span class="footer-divider">·</span> {{ t('footer.promise') }}</span><button @click="notify(m('footer.notice'))"><CircleHelp :size="14" /> {{ t('footer.help') }}</button></footer>
+    <footer v-if="!state.compact" class="app-footer"><span>{{ t('app.name') }} <span class="footer-divider">·</span> {{ t('footer.promise') }}</span><button @click="notify(m('footer.notice'))"><CircleHelp :size="14" /> {{ t('footer.help') }}</button></footer>
 
     <div v-if="showModel" class="modal-backdrop">
       <section class="model-dialog" role="dialog" aria-modal="true" :aria-label="editingId ? t('model.edit') : t('model.add')">

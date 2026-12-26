@@ -85,6 +85,7 @@ def _request_json(
     body: dict | None = None,
     timeout: float = 35,
     query: dict[str, str] | None = None,
+    on_preview=None, cancel_event=None,
 ) -> dict:
     url = _endpoint(base_url, path, protocol)
     if query:
@@ -99,8 +100,16 @@ def _request_json(
         method="POST" if body is not None else "GET",
         headers=_headers(key, protocol, json_body=body is not None),
     )
+    if on_preview:
+        request.add_header("Accept", "text/event-stream, application/json")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            if on_preview and "text/event-stream" in response.headers.get("Content-Type", "").lower():
+                from .streaming import read_events
+                try:
+                    return {"_stream": read_events(response, protocol, on_preview, cancel_event)}
+                except (ValueError, AttributeError, IndexError, TypeError):
+                    raise DeepSeekError(msg("error.repliesInvalid")) from None
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         exc.close()
@@ -243,6 +252,7 @@ def generate_suggestions(
     interface_language: str = "zh-CN",
     cancel_event=None,
     intent: str = "general",
+    on_preview=None,
 ) -> list[str]:
     if protocol not in SUPPORTED_PROTOCOLS:
         raise DeepSeekError(msg("error.protocol"))
@@ -266,9 +276,16 @@ def generate_suggestions(
     if cancel_event is not None and cancel_event.is_set():
         from .jev_api import JevCancelledError
         raise JevCancelledError("Reply request cancelled")
-    response = _call_model(base_url, key, protocol, body, 35)
+    if on_preview:
+        body["stream"] = True
+        endpoint = {"openai-chat": "chat/completions", "openai-responses": "responses", "anthropic": "messages"}[protocol]
+        response = _request_json(base_url, endpoint, key, protocol, body=body,
+                                 on_preview=on_preview, cancel_event=cancel_event)
+    else:
+        response = _call_model(base_url, key, protocol, body, 35)
     try:
-        replies = _parse_suggestions(_response_text(response, protocol))
+        replies = _parse_suggestions(response["_stream"] if on_preview and "_stream" in response
+                                     else _response_text(response, protocol))
     except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise DeepSeekError(msg("error.repliesInvalid")) from exc
     if len(replies) != 3:
@@ -280,6 +297,7 @@ REWRITE_INSTRUCTIONS = {
     "shorter": "Make this reply shorter while preserving its meaning.",
     "natural": "Make this reply more natural and conversational.",
     "gentle": "Make this reply more tactful and considerate.",
+    "regenerate": "Draft a fresh alternative using a different angle. Do not repeat the supplied reply.",
 }
 
 # Single declaration of the ids; the bridge publishes this list so the UI never
@@ -301,7 +319,9 @@ def rewrite_reply(snapshot, relationship, analysis, reply, action, key,
         'Output only JSON: {"replies":["...","...","..."]}.',
         'Output only JSON: {"reply":"..."}.')
     system += " " + intent_prompt(intent) + " " + REWRITE_INSTRUCTIONS[action]
-    system += " Preserve the original meaning. Add no unsupported facts or promises."
+    if action != "regenerate":
+        system += " Preserve the original meaning."
+    system += " Add no unsupported facts or promises."
     user = json.dumps({"relationship": relationship, "judgment": vars(analysis),
                        "messages": [vars(message) for message in snapshot.messages],
                        "background": snapshot.background, "reply": reply}, ensure_ascii=False)

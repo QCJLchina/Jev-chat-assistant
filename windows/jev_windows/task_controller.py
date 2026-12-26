@@ -15,9 +15,9 @@ from .input_text import parse_text
 from .reply_preferences import resolve_preferences, validate_preferences
 from .models import Analysis, ChatSnapshot, Message
 from .reply_intent import REPLY_INTENT_IDS, validate_intent
-from .deepseek_client import rewrite_reply
 from .context import normalize_context, compose_context
 from .review_limits import validate_draft
+from .pages import prepend_page
 from .safety import assert_safe_chat
 
 _RETRY_TIMING_PHASES: dict[str, tuple[str, ...]] = {
@@ -65,6 +65,7 @@ class Job:
     stage: str = "capture"
     task_id: str = ""
     cancel: threading.Event = field(default_factory=threading.Event)
+    streaming: bool = False
     review: bool = False
     original_snapshot: ChatSnapshot | None = None
     intent: str = "general"
@@ -187,7 +188,7 @@ class AnalysisController:
             raise ValueError(msg("feature.taskExpired"))
         return self.job
 
-    def retry(self, task_id, stage, window=None, selected_rect=None, selected_binding=None):
+    def retry(self, task_id, stage, window=None, selected_rect=None, selected_binding=None, streaming=None):
         with self.progress.lock:
             old = self._lookup(task_id)
             if self.progress.phase() not in {"idle", "error"}:
@@ -195,6 +196,8 @@ class AnalysisController:
             if stage not in self.progress.get("retryable_stages", []):
                 raise ValueError(msg("feature.invalidRetry"))
             job = copy.copy(old)
+            if stage == "generate" and type(streaming) is bool:
+                job.streaming = streaming
             if stage == "capture":
                 self._release_preview(old)
                 job.original_snapshot = None
@@ -253,6 +256,32 @@ class AnalysisController:
         raw += "\n" + "\n".join(m.text for m in corrected)
         return compose_context(ChatSnapshot(original.title, corrected, raw), options)
 
+    def add_page(self, review_id, window):
+        with self.progress.lock:
+            job = self._lookup(review_id)
+            if (not job.review or job.source != "desktop" or not self._current(job)
+                    or self.progress.get("review_id") != review_id or self.progress.phase() != "idle"):
+                raise ValueError(msg("feature.taskExpired"))
+            self.progress.update(phase="capturing", status=msg("status.capturing"))
+        earlier = None
+        try:
+            with self.capture_lock:
+                earlier = workflow.AnalysisService(job.settings, GuardedProgress(self, job), window,
+                    binding_service=self.binding_service).capture(job.settings.chat_rect)
+            merged, overlap = prepend_page(earlier, job.original_snapshot)
+            with self.progress.lock:
+                if not self._current(job) or job.task_id != review_id:
+                    raise ValueError(msg("feature.taskExpired"))
+                job.snapshot = job.original_snapshot = merged
+                job.task_id = uuid.uuid4().hex
+                self.progress.update(task_id=job.task_id, review_id=job.task_id,
+                    review_messages=_review_wire_messages(merged))
+                return {"ok": True, "overlap": overlap}
+        finally:
+            if earlier and earlier.review_preview:
+                earlier.review_preview.close()
+            self.publish(job, phase="idle", status=msg("review.ready"))
+
     def preview_review(self, review_id, messages, context=None):
         """Statistics for an edited draft. Read-only: starts nothing, changes nothing."""
         with self.progress.lock:
@@ -271,7 +300,7 @@ class AnalysisController:
             self.invalidate()
         return {"ok": True}
 
-    def submit_review(self, review_id, messages, settings, locale, preferences=None, context=None, intent="general", window=None):
+    def submit_review(self, review_id, messages, settings, locale, preferences=None, context=None, intent="general", window=None, streaming=False):
         """Original text is held by the backend and cannot be overwritten by edits."""
         with self.progress.lock:
             old = self._lookup(review_id)
@@ -291,7 +320,7 @@ class AnalysisController:
             selected = resolve_preferences(validate_preferences({**frozen.reply_preferences, **(preferences or {})}), locale)
             job = Job(frozen, locale, old.source, selected, key, model_key, profile,
                       snapshot=snapshot, context_prepared=True, context_stats=stats, stage="judge",
-                      intent=validate_intent(intent))
+                      intent=validate_intent(intent), streaming=streaming is True)
             old.cancel.set()
             self._release_preview(old)
             self._launch(job, window, fresh=True, reset_timings=True)
@@ -373,6 +402,10 @@ class AnalysisController:
             if not isinstance(result, str) or not result.strip():
                 raise ValueError(msg("review.invalidReply"))
             assert_safe_chat(result)
+            if action == "regenerate":
+                normalized = " ".join(result.split()).casefold()
+                if any(normalized == " ".join(text.split()).casefold() for text in job.replies):
+                    raise ValueError(msg("review.repeatedReply"))
             with self.progress.lock:
                 if not self._current(job) or job.reply_revision != revision:
                     return
@@ -440,6 +473,7 @@ class AnalysisController:
                 p = job.profile
                 replies = workflow.generate_suggestions(job.snapshot, job.settings.relationship, job.judgment,
                     job.model_key, p.model, p.base_url, p.max_tokens, p.protocol, preferences=job.preferences, cancel_event=job.cancel,
+                    **({"on_preview": lambda texts: self.publish(job, stream_preview=texts)} if job.streaming else {}),
                     **({"intent": job.intent} if job.intent != "general" else {}))
                 if not self._checkpoint(job, replies=replies, histories=[[] for _ in replies], stage="rank"):
                     return

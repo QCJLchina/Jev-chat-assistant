@@ -54,7 +54,13 @@ def child(profile, events):
     app.DesktopApi.start_background_check = lambda *_: None
     app.UpdateService.check = lambda *_: dict(ok=True, update_available=False,
         current_version="fixture", latest_version="fixture")
+    captures = 0
     def capture(*args, **kwargs):
+        nonlocal captures
+        captures += 1
+        if captures == 2:
+            return ChatSnapshot("fixture", [Message("me", "Earlier"), Message("other", "OCR greeting"),
+                                Message("me", "OCR answer")], "Earlier")
         record("capture")
         return ChatSnapshot("fixture", [Message("other", "OCR greeting"), Message("me", "OCR answer")],
                             "OCR greeting\nOCR answer")
@@ -64,6 +70,9 @@ def child(profile, events):
         return Analysis(true_intent="casual_chat", need="nothing", best_action="acknowledge")
     def generate(*args, **kwargs):
         record("generate", intent=kwargs.get("intent", "general"), preferences=kwargs["preferences"])
+        if kwargs.get("on_preview"):
+            kwargs["on_preview"](["Fixture fir"])
+            time.sleep(1.4)
         return ["Fixture first", "Fixture second", "Fixture third"]
     def rank(snapshot, relationship, replies, key, **kwargs):
         record("rank", replies=replies)
@@ -85,6 +94,15 @@ def child(profile, events):
     api = app.DesktopApi()
     window = webview.create_window("Jev isolated review smoke", helpers.FRONTEND.as_uri(), width=980, height=760)
     api.window = window
+
+    def simulate_shortcut():
+        # Send only to this isolated process, without injecting system input.
+        import ctypes
+        listener = api._shortcut.thread
+        return bool(listener and listener.is_alive() and
+                    ctypes.windll.user32.PostThreadMessageW(listener.native_id, 0x0312, 1, 0x004A0003))
+
+    window.expose(simulate_shortcut)
     window.expose(*(getattr(api, name) for name in vars(app.DesktopApi)
                     if not name.startswith("_") and callable(getattr(api, name))))
     webview.start(gui="edgechromium", debug=False, storage_path=os.environ["WEBVIEW2_USER_DATA_FOLDER"])
@@ -134,9 +152,19 @@ def main():
                 page.get_by_role("button", name=name, exact=True).click()
 
             # Native bridge capture ends at review without external stages.
-            page.locator(".analyze-button").click()
+            page.get_by_label("Stream replies").check()
+            page.get_by_label("Global shortcut", exact=False).click()
+            expect(page.get_by_label("Global shortcut", exact=False)).to_be_checked()
+            assert page.evaluate("window.pywebview.api.simulate_shortcut()")
             expect(page.locator(".review-panel")).to_be_visible()
             assert [r["stage"] for r in records() if r["stage"] in {"capture", "judge", "generate", "rank"}] == ["capture"]
+            click("Capture earlier messages")
+            expect(page.locator("#review-text-0")).to_have_value("Earlier")
+            expect(page.locator(".review-row")).to_have_count(3)
+            page.get_by_label("Global shortcut", exact=False).click()
+            expect(page.get_by_label("Global shortcut", exact=False)).not_to_be_checked()
+            page.locator(".review-row").first.get_by_role("button", name="Delete").click()
+            result["shortcut_registration_and_page_merge"] = "passed"
             page.locator("#review-text-0").fill("Corrected OCR greeting")
             page.locator("#review-side-0").select_option("me")
             click("Add message")
@@ -146,7 +174,15 @@ def main():
             page.locator("#reply-intent").select_option("decline")
             page.screenshot(path=str(reports / "review.png"), full_page=True)
             click("Confirm and analyze")
+            expect(page.locator(".stream-draft")).to_have_text("Fixture fir")
             expect(page.locator(".suggestion-list")).to_contain_text("Fixture first")
+            expect(page.locator(".stream-draft")).to_have_count(0)
+            click("Mini window")
+            expect(page.locator(".mini-item")).to_have_count(3)
+            page.screenshot(path=str(reports / "compact.png"))
+            click("Full window")
+            expect(page.locator(".suggestion-list")).to_be_visible()
+            result["stream_and_compact"] = "passed"
             helpers.wait_for(lambda: state()["ranking_valid"])
             assert next(r for r in records() if r["stage"] == "judge")["messages"] == [
                 {"side": "me", "text": "Corrected OCR greeting"}, {"side": "other", "text": "Added message"}]
@@ -169,6 +205,13 @@ def main():
             expect(first.locator("p")).to_contain_text("Fixture first / shorter")
             first.get_by_role("button", name="Undo last rewrite", exact=True).click()
             expect(first.locator("p")).to_have_text("Fixture first")
+            first.get_by_role("button", name="Regenerate", exact=True).click()
+            expect(first.locator("p")).to_contain_text("Fixture first / regenerate")
+            assert state()["suggestions"][0]["text"] == "Fixture first / regenerate"
+            assert state()["suggestions"][1]["text"] == "Fixture second"
+            first.get_by_role("button", name="Undo last rewrite", exact=True).click()
+            expect(first.locator("p")).to_have_text("Fixture first")
+            result["regenerate_and_undo"] = "passed"
             click("Rank again")
             helpers.wait_for(lambda: state()["ranking_valid"])
             expect(page.locator(".recommend-badge")).to_have_text("Recommended")
@@ -206,6 +249,7 @@ def main():
             page.evaluate("window.pywebview.api.set_language('en')")
             page.reload(wait_until="networkidle")
             expect(page.locator(".review-panel h2")).to_have_text("Review conversation")
+            expect(page.get_by_role("button", name="Paste text", exact=True)).to_have_attribute("aria-pressed", "true")
             page.locator("#review-text-0").fill("Unsaved edit")
             page.once("dialog", lambda dialog: dialog.dismiss())
             click("Desktop capture")
@@ -222,8 +266,8 @@ def main():
             expect(page.locator(".review-panel")).to_be_visible()
             page.locator(".review-row").nth(0).get_by_role("button", name="Delete").click()
             count = sum(r["stage"] == "judge" for r in records())
-            click("Confirm and analyze")
-            expect(page.locator(".toast-message")).to_be_visible()
+            expect(page.locator(".toast-message")).to_contain_text("transaction keyword")
+            expect(page.get_by_role("button", name="Confirm and analyze", exact=True)).to_be_disabled()
             assert sum(r["stage"] == "judge" for r in records()) == count
             assert state()["review_id"]
             result["deleted_transaction_blocked"] = "passed"

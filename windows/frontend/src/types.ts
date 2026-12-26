@@ -44,6 +44,7 @@ export type UiState = {
   module_visibility?: ModuleVisibility
   language: Language; resolved_language: Locale; status_message?: Message; error_message?: Message
   revision: number; status: string; phase: string; preview: { side: string; text: string }[]
+  stream_preview?: string[]; compact?: boolean; shortcut_active?: boolean
   analysis: Record<string, any> | null; suggestions: Suggestion[]; error: string
   selection_mode?: SelectionMode; selection_binding?: SelectionBinding; selection_revision?: number
   context_stats?: ContextStats | null
@@ -63,7 +64,7 @@ export type SelectionState = {
 }
 
 export type Progress = { revision: number, limits?: InputLimits } & Partial<Pick<UiState,
-  | 'status' | 'phase' | 'preview' | 'analysis' | 'suggestions' | 'error'
+  | 'status' | 'phase' | 'preview' | 'analysis' | 'suggestions' | 'stream_preview' | 'error'
   | 'status_message' | 'error_message' | 'update_info' | 'task_id' | 'input_source'
   | 'failed_stage' | 'retryable_stages' | 'context_stats'
   | 'selection_mode' | 'selection_binding' | 'selection_revision' | 'chat_rect'
@@ -86,7 +87,10 @@ export type Bridge = {
   confirm_binding?(id?: string): Promise<BridgeResult>
   analyze(preferences?: Partial<ReplyPreferences>, context?: AnalysisContext, intent?: ReplyIntent): Promise<AnalysisResult>
   analyze_text(payload: { text: string; preferences: ReplyPreferences; context?: AnalysisContext; intent?: ReplyIntent }): Promise<AnalysisResult>
-  submit_review(payload: { review_id: string; messages: ReviewMessage[]; preferences: ReplyPreferences; context: AnalysisContext; intent: ReplyIntent }): Promise<AnalysisResult>
+  set_shortcut(enabled: boolean): Promise<BridgeResult & { active: boolean }>
+  set_compact(enabled: boolean): Promise<BridgeResult & { compact: boolean }>
+  add_page(id: string): Promise<BridgeResult & { overlap: number }>
+  submit_review(payload: { streaming?: boolean; review_id: string; messages: ReviewMessage[]; preferences: ReplyPreferences; context: AnalysisContext; intent: ReplyIntent }): Promise<AnalysisResult>
   preview_review(payload: { review_id: string; messages: ReviewMessage[]; context: AnalysisContext }): Promise<BridgeResult & { context_stats: ContextStats }>
   reset_session(): Promise<BridgeResult & Progress>
   get_review_preview(reviewId: string, messageId: string): Promise<BridgeResult & { image: string | null }>
@@ -95,7 +99,7 @@ export type Bridge = {
   undo_reply(taskId: string, index: number, revision: number): Promise<BridgeResult>
   rank_replies(taskId: string, revision: number): Promise<AnalysisResult>
   cancel_analysis(taskId: string): Promise<BridgeResult>
-  retry_analysis(taskId: string, stage: RetryStage): Promise<AnalysisResult>
+  retry_analysis(taskId: string, stage: RetryStage, streaming?: boolean): Promise<AnalysisResult>
   set_on_top(value: boolean): Promise<{ ok: boolean }>
   set_active_model(profileId: string): Promise<BridgeResult>
   copy_text(value: string): Promise<BridgeResult>

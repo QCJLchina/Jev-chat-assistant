@@ -145,6 +145,24 @@ def test_judge_without_model(rig):
     assert rig.progress.get("status_message")["key"] == "review.judgedOnly"
 
 
+def test_regenerate_duplicate_retry_and_undo(rig, monkeypatch):
+    task = start_text(rig)
+    join(rig.workers[-1])
+    before = rig.progress.get("suggestions")
+    outcomes = iter(["  " + REPLIES[2].upper(), "Fresh alternative"])
+    monkeypatch.setattr(module, "rewrite_reply", lambda *a, **k: next(outcomes))
+    rig.controller.rewrite(task, 1, "regenerate", 0)
+    join(rig.workers[-1])
+    assert rig.progress.get("suggestions") == before
+    assert rig.progress.get("retryable_stages") == ["rewrite"]
+    rig.controller.retry_rewrite(task)
+    join(rig.workers[-1])
+    assert rig.controller.job.replies == [REPLIES[0], "Fresh alternative", REPLIES[2]]
+    assert not rig.progress.get("ranking_valid")
+    rig.controller.undo_reply(task, 1, 1)
+    assert rig.controller.job.replies == REPLIES
+
+
 def test_rewrite_undo_invalidate_all_scores_and_manual_rank(rig, monkeypatch):
     task = start_text(rig)
     join(rig.workers[-1])

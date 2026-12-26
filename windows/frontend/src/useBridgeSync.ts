@@ -13,7 +13,7 @@ import { defaultReplyPreferences } from './replyPreferences'
 import { bridge } from './types'
 import type { Progress, UiState } from './types'
 
-const PROGRESS_INTERVAL_MS = 850
+const PROGRESS_INTERVAL_MS = 350
 const SELECTION_INTERVAL_MS = 1500
 
 export type SelectionSink = {

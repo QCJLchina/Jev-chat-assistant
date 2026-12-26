@@ -1,5 +1,5 @@
 import threading
-import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -90,13 +90,15 @@ def test_phase_timing_accumulates_and_freezes_on_idle():
     assert current["active_stage"] is None
 
 
-def test_poll_with_revision_change_preserves_live_timing():
+def test_poll_with_revision_change_preserves_live_timing(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr("jev_windows.state.time", SimpleNamespace(monotonic=lambda: now))
     progress = ProgressState("en")
     progress.update(phase="recognizing")
-    time.sleep(0.02)
+    now += 0.125
     state = progress.poll(-1)
     assert state["active_stage"] == "recognizing"
-    assert state["active_stage_elapsed_ms"] >= 15
+    assert state["active_stage_elapsed_ms"] == 125
 
 
 def test_reset_stage_timings_multiple_stages():
