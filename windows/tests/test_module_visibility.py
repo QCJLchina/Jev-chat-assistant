@@ -22,6 +22,9 @@ def test_default_legacy_and_invalid_visibility(tmp_path, monkeypatch):
 
 
 def test_hide_all_persists_only_presentation_without_progress_or_credentials(api, monkeypatch):
+    # Compare the entire snapshot without counting time spent writing settings.
+    from types import SimpleNamespace
+    monkeypatch.setattr("jev_windows.state.time", SimpleNamespace(monotonic=lambda: 100.0))
     def forbidden(*args):
         pytest.fail("visibility changes must not access credentials")
     for name in ("load_api_key", "load_model_api_key", "save_api_key", "save_model_api_key", "delete_api_key", "delete_model_api_key"):

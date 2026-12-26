@@ -40,6 +40,17 @@ def test_generate_three_suggestions_uses_jev_judgment(monkeypatch):
     assert "request_action" in captured["messages"][1]["content"]
 
 
+def test_missing_model_gives_configuration_hint_without_server_detail(monkeypatch):
+    def missing(*args, **kwargs):
+        raise urllib.error.HTTPError("https://example.invalid", 404, "private", {}, io.BytesIO(b"private"))
+
+    monkeypatch.setattr(deepseek_client.urllib.request, "urlopen", missing)
+    with pytest.raises(deepseek_client.DeepSeekError, match="模型 ID") as caught:
+        deepseek_client._request_json("", "chat/completions", "key", "openai-chat", body={"messages": []})
+    assert deepseek_client.error_status(caught.value) == 404
+    assert "private" not in str(caught.value)
+
+
 def test_invalid_deepseek_key_has_readable_error(monkeypatch):
     error = urllib.error.HTTPError(
         deepseek_client.DEFAULT_API_BASE_URL, 401, "Unauthorized", {}, io.BytesIO(b"{}")

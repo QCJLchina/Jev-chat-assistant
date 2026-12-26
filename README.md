@@ -2,7 +2,13 @@
 
 [简体中文](README.md) | [English](docs/README.en.md) | [Français](docs/README.fr.md) | [Русский](docs/README.ru.md) | [日本語](docs/README.ja.md) | [한국어](docs/README.ko.md)
 
-**版本：v1.4.3**
+**版本：v1.4.4**
+
+## v1.4.4 稳定性更新
+
+- OCR 将同一行、左右明显分开的消息分别显示，方便逐条核对发言人。
+- 回复模型返回 HTTP 404 时提示检查模型 ID、服务地址和协议。
+- 更新前端构建依赖。下方下载链接仍指向已发布的 v1.4.3。
 
 ## v1.4.3 优先体验优化
 

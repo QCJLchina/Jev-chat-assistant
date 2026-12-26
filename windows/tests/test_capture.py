@@ -35,6 +35,18 @@ def test_ocr_keeps_more_than_ten_messages(monkeypatch):
     assert snapshot.raw_text == "\n".join(box.text for box in boxes)
 
 
+def test_opposite_bubbles_on_one_row_keep_separate_review_sources():
+    sources = []
+    messages = _boxes_to_messages([
+        TextBox("好", Rect(920, 203, 980, 235), 0.65),
+        TextBox("明天", Rect(150, 200, 210, 230), 0.99),
+        TextBox("见", Rect(220, 201, 250, 231), 0.98),
+    ], Rect(100, 100, 1100, 900), sources)
+    assert [(m.side, m.text) for m in messages] == [("other", "明天 见"), ("me", "好")]
+    assert [s["bounds"] for s in sources] == [[150, 200, 250, 231], [920, 203, 980, 235]]
+    assert [s["confidence"] for s in sources] == [0.98, 0.65]
+
+
 def test_same_visual_row_is_joined_left_to_right():
     area = Rect(0, 0, 1000, 800)
     boxes = [

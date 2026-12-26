@@ -246,6 +246,7 @@
   "error.model403": "Model API key has no access (403)",
   "error.model402": "Insufficient model API balance (402)",
   "error.model429": "Too many model API requests (429)",
+  "error.model404": "Model or endpoint not found (HTTP 404). Check the model ID, base URL and protocol.",
   "error.modelHttp": "Model API request failed (HTTP {status})",
   "error.modelConnect": "Could not connect to the model service",
   "error.modelData": "Model service returned unreadable data.",

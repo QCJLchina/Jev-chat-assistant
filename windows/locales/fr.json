@@ -246,6 +246,7 @@
   "error.model403": "Accès refusé pour la clé API du modèle (403)",
   "error.model402": "Solde insuffisant pour l’API du modèle (402)",
   "error.model429": "Trop de requêtes à l’API du modèle (429)",
+  "error.model404": "Modèle ou point de terminaison introuvable (HTTP 404). Vérifiez l’identifiant du modèle, l’URL de base et le protocole.",
   "error.modelHttp": "Échec de l’API du modèle (HTTP {status})",
   "error.modelConnect": "Connexion au modèle impossible",
   "error.modelData": "Le modèle a renvoyé des données illisibles.",

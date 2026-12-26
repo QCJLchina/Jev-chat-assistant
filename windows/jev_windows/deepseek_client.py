@@ -110,6 +110,7 @@ def _request_json(
             401: msg("error.model401"),
             403: msg("error.model403"),
             402: msg("error.model402"),
+            404: msg("error.model404"),
             429: msg("error.model429"),
         }.get(exc.code, msg("error.modelHttp", status=exc.code))
         # Carry the status code as machine-readable data. Callers must not have to

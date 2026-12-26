@@ -79,6 +79,23 @@ def _ocr_boxes(area: Rect, image: object | None = None) -> list[TextBox]:
     return boxes
 
 
+def _split_opposite_sides(rows: list[list[TextBox]], midpoint: float, width: int):
+    # Split only across a wide empty central strip. Keep ordinary word gaps
+    # and long lines crossing the center together.
+    margin = width * 0.15
+    for row in rows:
+        row.sort(key=lambda box: box.rect.left)
+        for i in range(1, len(row)):
+            if row[i].rect.left >= midpoint + margin and all(
+                box.rect.right <= midpoint - margin for box in row[:i]
+            ):
+                yield row[:i]
+                yield row[i:]
+                break
+        else:
+            yield row
+
+
 def _boxes_to_messages(boxes: list[TextBox], area: Rect, sources: list[dict] | None = None) -> list[Message]:
     if not boxes:
         return []
@@ -99,8 +116,7 @@ def _boxes_to_messages(boxes: list[TextBox], area: Rect, sources: list[dict] | N
     message_boxes: list[list[TextBox]] = []
     midpoint = area.left + area.width / 2
     dead_zone = area.width * CENTER_DEAD_ZONE_RATIO
-    for row in rows:
-        row.sort(key=lambda box: box.rect.left)
+    for row in _split_opposite_sides(rows, midpoint, area.width):
         text = _clean_text(" ".join(box.text for box in row))
         left = min(box.rect.left for box in row)
         top = min(box.rect.top for box in row)

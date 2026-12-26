@@ -246,6 +246,7 @@
   "error.model403": "모델 API 키에 접근 권한이 없습니다 (403)",
   "error.model402": "모델 API 잔액이 부족합니다 (402)",
   "error.model429": "모델 API 요청이 너무 많습니다 (429)",
+  "error.model404": "모델 또는 엔드포인트를 찾을 수 없습니다(HTTP 404). 모델 ID, 기본 URL 및 프로토콜을 확인하세요.",
   "error.modelHttp": "모델 API 요청 실패 (HTTP {status})",
   "error.modelConnect": "모델 서비스에 연결하지 못했습니다",
   "error.modelData": "모델 서비스가 읽을 수 없는 데이터를 반환했습니다.",

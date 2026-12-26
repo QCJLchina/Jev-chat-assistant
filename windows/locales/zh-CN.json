@@ -246,6 +246,7 @@
   "error.model403": "模型 API 密钥没有访问权限（403）",
   "error.model402": "模型 API 余额不足（402）",
   "error.model429": "模型 API 请求过于频繁（429）",
+  "error.model404": "模型或接口未找到（HTTP 404）。请核对模型 ID、服务地址和接口协议。",
   "error.modelHttp": "模型 API 请求失败（HTTP {status}）",
   "error.modelConnect": "连接模型服务失败",
   "error.modelData": "模型服务返回了无法识别的数据。",

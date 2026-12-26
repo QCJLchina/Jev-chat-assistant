@@ -20,7 +20,9 @@ import desktop_features_smoke as helpers
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report-dir", required=True, type=Path)
+    parser.add_argument("--exe", type=Path, default=helpers.ROOT / "dist/Jev对话助手/Jev对话助手.exe")
     args = parser.parse_args()
+    version = json.loads((helpers.ROOT / "windows/frontend/package.json").read_text("utf-8"))["version"]
     reports = args.report_dir.resolve()
     reports.mkdir(parents=True, exist_ok=False)
     profile = reports / "appdata"
@@ -28,7 +30,7 @@ def main():
     folder.mkdir(parents=True)
     (folder / "settings.json").write_text(json.dumps({"language": "en", "model_profiles": [],
         "active_model_id": "", "selection_mode": "screen", "chat_rect": None}), encoding="utf-8")
-    exe = helpers.ROOT / "dist/Jev对话助手/Jev对话助手.exe"
+    exe = args.exe.resolve()
     assert exe.is_file()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -58,7 +60,7 @@ def main():
             page.wait_for_function("window.pywebview?.api?.submit_review")
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            expect(page.locator(".version-pill")).to_have_text("v1.4.3")
+            expect(page.locator(".version-pill")).to_have_text(f"v{version}")
             page.get_by_role("button", name="Paste text", exact=True).click()
             page.locator("#analysis-text").fill("me: Synthetic hello\nother: Synthetic greeting")
             page.locator(".analyze-button").click()
@@ -91,8 +93,16 @@ def main():
             page.locator(".analyze-button").click()
             expect(page.locator(".review-panel")).to_be_visible()
             page.locator(".review-row").nth(0).get_by_role("button", name="Delete", exact=True).click()
-            page.get_by_role("button", name="Confirm and analyze", exact=True).click()
+            # Preview rejects even an edited draft if the original contained a transaction.
+            expect(page.locator("#review-text-0")).to_have_value("Synthetic greeting")
             expect(page.locator(".toast-message")).to_contain_text("transaction keyword")
+            expect(page.get_by_role("button", name="Confirm and analyze", exact=True)).to_be_disabled()
+            blocked = page.evaluate("""async () => {
+                const state = await window.pywebview.api.get_progress(-1)
+                return window.pywebview.api.submit_review({review_id:state.review_id,
+                    messages:[{side:'other', text:'Synthetic greeting'}]})
+            }""")
+            assert not blocked["ok"] and blocked["error_message"]["key"] == "error.sensitive"
             state = page.evaluate("window.pywebview.api.get_progress(-1)")
             assert state["analysis"] is None and state["suggestions"] == [] and state["review_id"]
             page.once("dialog", lambda dialog: dialog.accept())
@@ -119,7 +129,7 @@ def main():
             expect(page.locator(".messages-card")).to_be_visible()
             result["module_visibility_persist_restore_core_protection"] = "passed"
             assert not errors, errors
-            result.update(status="passed", version="1.4.3", review_edit_intent_empty_discard="passed",
+            result.update(status="passed", version=version, review_edit_intent_empty_discard="passed",
                           original_transaction_guard="passed")
     except BaseException as exc:
         result.update(status="failed", error=repr(exc))

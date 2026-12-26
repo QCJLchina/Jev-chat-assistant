@@ -246,6 +246,7 @@
   "error.model403": "モデルの API キーにアクセス権限がありません（403）",
   "error.model402": "モデル API の残高が不足しています（402）",
   "error.model429": "モデル API へのリクエストが多すぎます（429）",
+  "error.model404": "モデルまたはエンドポイントが見つかりません（HTTP 404）。モデル ID、ベース URL、プロトコルを確認してください。",
   "error.modelHttp": "モデル API リクエストに失敗しました（HTTP {status}）",
   "error.modelConnect": "モデルサービスに接続できませんでした",
   "error.modelData": "モデルサービスが認識できないデータを返しました。",
