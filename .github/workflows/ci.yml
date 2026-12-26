@@ -8,13 +8,19 @@ on:
       - 'v*.*.*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '发布已有标签（如 v1.5.0），留空仅构建'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: pipeline-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: pipeline-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+  cancel-in-progress: ${{ !inputs.release_tag && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-and-release:
@@ -22,9 +28,21 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
     steps:
+      - name: 校验发布目标
+        if: env.RELEASE_TAG != ''
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') {
+            throw '发布标签必须是 vX.Y.Z 格式'
+          }
+
       - name: 检出源码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
 
       # 只有标签推送或手动触发才需要版本号；分支推送和 PR 会跳过。
       - name: 校验版本标签
@@ -34,12 +52,52 @@ jobs:
         run: |
           $version = (Get-Content 'windows/jev_windows/__init__.py' -Raw | Select-String -Pattern '__version__\s*=\s*"([^"]+)"').Matches.Groups[1].Value
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "应用版本格式无效：$version" }
-          if ('${{ github.ref }}' -like 'refs/tags/*') {
-            $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
-            if ($tagVersion -ne $version) { throw "版本标签 v$tagVersion 与应用版本 $version 不一致，请先更新 windows/jev_windows/__init__.py" }
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -cne "v$version") {
+            throw "版本标签 $env:RELEASE_TAG 与应用版本 $version 不一致"
           }
           # 避免 Windows PowerShell 5.1 将 GITHUB_OUTPUT 写成 UTF-16。
           Add-Content $env:GITHUB_OUTPUT "version=$version" -Encoding ascii
+
+      - name: 校验更新日志并生成发布说明
+        if: env.RELEASE_TAG != ''
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $assetName = "Jev-Chat-Assistant-v$env:APP_VERSION-windows-x64.zip"
+          # 用 windows/CHANGELOG.md 中对应版本的章节作为 Release 说明。
+          # --generate-notes 在没有 Pull Request 时几乎为空，因此这里自行渲染。
+          $tag = $env:RELEASE_TAG
+          $changelogPath = Join-Path $PWD 'windows/CHANGELOG.md'
+          if (!(Test-Path -LiteralPath $changelogPath -PathType Leaf)) {
+            throw "找不到更新日志：windows/CHANGELOG.md"
+          }
+          $changelog = Get-Content -LiteralPath $changelogPath -Raw -Encoding UTF8
+          $tagPattern = [regex]::Escape($tag)
+          # 版本号后允许空格和描述，不能匹配更长的版本号或吞掉下一节。
+          $pattern = '(?ms)^##[ \t]+' + $tagPattern + '(?:[ \t]+[^\r\n]*)?\r?\n(.*?)(?=^##[ \t]|\z)'
+          $match = [regex]::Match($changelog, $pattern)
+          if (-not $match.Success) {
+            throw "windows/CHANGELOG.md 中缺少 '$tag' 章节，请先补充更新日志再发版"
+          }
+          $notes = $match.Groups[1].Value.Trim()
+          if ([string]::IsNullOrWhiteSpace($notes)) {
+            throw "windows/CHANGELOG.md 的 '$tag' 章节为空，请补充本版本变更说明"
+          }
+          $nl = [Environment]::NewLine
+          $lines = @(
+            $notes,
+            "",
+            "## 下载与安装",
+            "",
+            "1. 从下方 Assets 下载 ``$assetName`` 并解压，保留完整目录结构（``_internal`` 需与主程序同级）",
+            "2. 安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)",
+            "3. 运行 ``Jev对话助手.exe``，首次使用在设置页填写 Jev API Key",
+            ""
+          )
+          $body = [string]::Join($nl, $lines)
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $body, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "Release 说明已生成（$($body.Length) 字符）"
 
       # 文档里的产品版本必须与代码一致，否则用户看到的版本号会悄悄漂移。
       - name: 校验 README 版本一致
@@ -176,7 +234,7 @@ jobs:
           Get-Item -LiteralPath $zip | Select-Object Name, Length
 
       - name: 上传手动构建产物
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && env.RELEASE_TAG == ''
         uses: actions/upload-artifact@v4
         with:
           name: Jev对话助手-${{ steps.version.outputs.version }}-windows-x64
@@ -184,48 +242,14 @@ jobs:
           retention-days: 14
 
       - name: 创建或更新 GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
           APP_VERSION: ${{ steps.version.outputs.version }}
         shell: pwsh
         run: |
           $zip = "release-assets/Jev-Chat-Assistant-v$env:APP_VERSION-windows-x64.zip"
           $assetName = [System.IO.Path]::GetFileName($zip)
-
-          # 用 windows/CHANGELOG.md 中对应版本的章节作为 Release 说明。
-          # --generate-notes 在没有 Pull Request 时几乎为空，因此这里自行渲染。
-          $tag = $env:RELEASE_TAG
-          $changelogPath = Join-Path $PWD 'windows/CHANGELOG.md'
-          if (!(Test-Path -LiteralPath $changelogPath -PathType Leaf)) {
-            throw "找不到更新日志：windows/CHANGELOG.md"
-          }
-          $changelog = Get-Content -LiteralPath $changelogPath -Raw -Encoding UTF8
-          $tagPattern = [regex]::Escape($tag)
-          $pattern = '(?ms)^##\s+' + $tagPattern + '\s*\r?\n(.*?)(?=^##\s|\z)'
-          $match = [regex]::Match($changelog, $pattern)
-          if (-not $match.Success) {
-            throw "windows/CHANGELOG.md 中缺少 '$tag' 章节，请先补充更新日志再发版"
-          }
-          $notes = $match.Groups[1].Value.Trim()
-          if ([string]::IsNullOrWhiteSpace($notes)) {
-            throw "windows/CHANGELOG.md 的 '$tag' 章节为空，请补充本版本变更说明"
-          }
-          $nl = [Environment]::NewLine
-          $lines = @(
-            $notes,
-            "",
-            "## 下载与安装",
-            "",
-            "1. 从下方 Assets 下载 ``$assetName`` 并解压，保留完整目录结构（``_internal`` 需与主程序同级）",
-            "2. 安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)",
-            "3. 运行 ``Jev对话助手.exe``，首次使用在设置页填写 Jev API Key",
-            ""
-          )
-          $body = [string]::Join($nl, $lines)
-          [System.IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $body, (New-Object System.Text.UTF8Encoding($false)))
-          Write-Host "Release 说明已生成（$($body.Length) 字符）"
 
           $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -ne 0) {
