@@ -40,7 +40,7 @@ jobs:
           }
 
       - name: 检出源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
 
@@ -117,7 +117,7 @@ jobs:
           Write-Host "所有 README 当前版本与 $version 一致"
 
       - name: 配置 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: npm
